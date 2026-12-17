@@ -44,7 +44,11 @@ func Parse(kind string, value *yaml.Node) (Check, error) {
 		known := slices.Sorted(maps.Keys(parsers))
 		return nil, fmt.Errorf("unknown check kind %q (known: %s)", kind, strings.Join(known, ", "))
 	}
-	return parse(value)
+	c, err := parse(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
+	}
+	return c, nil
 }
 
 func pass(kind string) Verdict {
