@@ -24,7 +24,8 @@ var runners = map[string]Runner{
 	"mock": Mock{},
 }
 
-// Lookup returns the runner registered under name.
+// Lookup returns the runner registered under name, or an error that lists
+// the known runners.
 func Lookup(name string) (Runner, error) {
 	r, ok := runners[name]
 	if !ok {
