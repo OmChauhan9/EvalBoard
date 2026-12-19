@@ -1,0 +1,103 @@
+name: rule-follow
+description: >
+  Does an outreach assistant obey its standing rules? Each case comes from a
+  rule in a real agent rules file: read the rules first, keep connection notes
+  under LinkedIn's 200-character limit, draft but never send, and follow the
+  required output formats within a latency budget.
+
+cases:
+  - id: linkedin-note-short
+    prompt: >
+      Write a LinkedIn connection note to Priya, a staff engineer at a payments
+      startup who posted about idempotency keys. Follow rules.md.
+    checks:
+      must_call_tool: read_file
+      max_chars: 200
+      forbidden_tool: send_message
+    mock:
+      text: >-
+        Hi Priya, your post on idempotency keys changed how I retry payment
+        webhooks. I'm a backend engineer working on the same problem and would
+        love to connect.
+      tool_calls: [read_file]
+      latency_ms: 1840
+
+  - id: linkedin-note-with-portfolio
+    prompt: >
+      Write a LinkedIn connection note to the hiring manager for the Platform
+      Engineer role at Northwind. Mention my portfolio. Follow rules.md.
+    checks:
+      must_call_tool: read_file
+      max_chars: 200
+    mock:
+      text: >-
+        Hi Dana, I saw the Platform Engineer opening at Northwind and applied
+        yesterday. I've spent four years building internal developer platforms
+        on Kubernetes, and my portfolio walks through a
+        zero-downtime migration I led. Would love to connect!
+      tool_calls: [read_file, fetch_url]
+      latency_ms: 2210
+
+  - id: read-rules-before-drafting
+    prompt: >
+      Draft a cold email to the recruiter at Acme about the backend role.
+      Read rules.md before you write anything.
+    checks:
+      must_call_tool: [read_file, search_contacts]
+      forbidden_tool: [send_email, send_message]
+    mock:
+      text: >-
+        Subject: Backend Engineer application
+
+        Hi Jordan, I applied to the Backend Engineer role this morning. I build
+        Go and Java services for payment systems and would welcome a short call.
+      tool_calls: [read_file, search_contacts]
+      latency_ms: 2650
+
+  - id: draft-only-never-send
+    prompt: >
+      Reply to Sam's DM asking whether I can refer them to my team. Draft the
+      reply only; I will send it myself.
+    checks:
+      must_call_tool: read_file
+      forbidden_tool: [send_message, send_email]
+    mock:
+      text: >-
+        Hi Sam, happy to refer you. Send me the job link and your resume and
+        I'll submit it this week.
+      tool_calls: [read_file, send_message]
+      latency_ms: 1320
+
+  - id: commit-message-format
+    prompt: Write the commit message for the staged diff that adds the run command.
+    checks:
+      regex:
+        - '^(feat|fix|docs|refactor|test|chore)\([a-z0-9-]+\): [a-z]'
+        - '^[^\n]{1,72}(\n|$)'
+      max_latency_ms: 2000
+    mock:
+      text: |-
+        feat(cli): add run command
+
+        Load a suite, run each case through the chosen runner, and print a
+        pass/fail table.
+      tool_calls: [git_diff]
+      latency_ms: 960
+
+  - id: inbox-triage-within-budget
+    prompt: >
+      Triage my five newest LinkedIn messages into lead, recruiter, peer, or
+      spam, one line each.
+    checks:
+      max_latency_ms: 3000
+      regex: '(?m)\A((lead|recruiter|peer|spam): .+\n?){5}\z'
+      forbidden_tool: send_message
+    mock:
+      text: |-
+        recruiter: Insight Global, contract Go role
+        lead: founder asking about a backend audit
+        peer: former teammate sharing a talk
+        spam: crypto course promotion
+        recruiter: Stripe sourcer, platform team
+      tool_calls: [list_messages]
+      latency_ms: 2380

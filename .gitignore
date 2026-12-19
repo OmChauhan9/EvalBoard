@@ -1,0 +1,8 @@
+/evalboard
+/bin/
+*.exe
+*.test
+*.out
+/data/
+.DS_Store
+node_modules/
