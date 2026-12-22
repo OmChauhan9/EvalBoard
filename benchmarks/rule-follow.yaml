@@ -90,7 +90,7 @@ cases:
       spam, one line each.
     checks:
       max_latency_ms: 3000
-      regex: '(?m)\A((lead|recruiter|peer|spam): .+\n?){5}\z'
+      regex: '\A((lead|recruiter|peer|spam): .+\n){4}(lead|recruiter|peer|spam): .+\n?\z'
       forbidden_tool: send_message
     mock:
       text: |-

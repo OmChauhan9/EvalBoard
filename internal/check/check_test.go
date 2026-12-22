@@ -77,6 +77,20 @@ func TestGrade(t *testing.T) {
 	}
 }
 
+func TestMaxLatencySubMillisecondDetail(t *testing.T) {
+	c, err := check.Parse("max_latency_ms", node(t, "1000"))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	v := c.Grade(trace.Output{Duration: time.Second + 400*time.Microsecond})
+	if v.Pass {
+		t.Fatal("expected sub-ms overrun to fail")
+	}
+	if want := "took 1.0004s > 1000ms"; v.Detail != want {
+		t.Errorf("Detail = %q, want %q", v.Detail, want)
+	}
+}
+
 func TestParseRejectsBadConfig(t *testing.T) {
 	tests := []struct {
 		name   string

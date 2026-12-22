@@ -127,7 +127,7 @@ func (maxLatency) Kind() string { return "max_latency_ms" }
 
 func (c maxLatency) Grade(out trace.Output) Verdict {
 	if out.Duration > c.limit {
-		return fail(c.Kind(), "took %dms > %dms", out.Duration.Milliseconds(), c.limit.Milliseconds())
+		return fail(c.Kind(), "took %s > %dms", out.Duration, c.limit.Milliseconds())
 	}
 	return pass(c.Kind())
 }
