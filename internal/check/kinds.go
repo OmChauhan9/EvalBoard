@@ -113,6 +113,35 @@ func (c regexMatch) Grade(out trace.Output) Verdict {
 	return pass(c.Kind())
 }
 
+type forbiddenRegex struct{ patterns []*regexp.Regexp }
+
+func parseForbiddenRegex(n *yaml.Node) (Check, error) {
+	sources, err := stringOrList(n)
+	if err != nil {
+		return nil, err
+	}
+	patterns := make([]*regexp.Regexp, 0, len(sources))
+	for _, s := range sources {
+		re, err := regexp.Compile(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid regex %q: %w", s, err)
+		}
+		patterns = append(patterns, re)
+	}
+	return forbiddenRegex{patterns}, nil
+}
+
+func (forbiddenRegex) Kind() string { return "forbidden_regex" }
+
+func (c forbiddenRegex) Grade(out trace.Output) Verdict {
+	for _, re := range c.patterns {
+		if re.MatchString(out.Text) {
+			return fail(c.Kind(), "output matches %s", re)
+		}
+	}
+	return pass(c.Kind())
+}
+
 type maxLatency struct{ limit time.Duration }
 
 func parseMaxLatency(n *yaml.Node) (Check, error) {

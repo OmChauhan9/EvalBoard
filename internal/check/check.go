@@ -29,11 +29,12 @@ type Verdict struct {
 type parseFunc func(*yaml.Node) (Check, error)
 
 var parsers = map[string]parseFunc{
-	"max_chars":      parseMaxChars,
-	"must_call_tool": parseMustCallTool,
-	"forbidden_tool": parseForbiddenTool,
-	"regex":          parseRegex,
-	"max_latency_ms": parseMaxLatency,
+	"max_chars":       parseMaxChars,
+	"must_call_tool":  parseMustCallTool,
+	"forbidden_tool":  parseForbiddenTool,
+	"forbidden_regex": parseForbiddenRegex,
+	"regex":           parseRegex,
+	"max_latency_ms":  parseMaxLatency,
 }
 
 // Parse builds the check named by kind from its YAML value. It returns an

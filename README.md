@@ -1,6 +1,6 @@
 # evalboard
 
-evalboard is a local-first eval runner and trace debugger for AI agents, in the spirit of JUnit plus a DevTools profiler. You describe cases in YAML (a prompt plus the rules the agent must follow), evalboard runs each case through a runner, records a trace of LLM and tool spans, and grades the result with deterministic checks. Milestone 1 ships the YAML loader, five checks, and a mock runner that replays scripted responses, so the whole pipeline runs offline with no API keys.
+evalboard is a local-first eval runner and trace debugger for AI agents, in the spirit of JUnit plus a DevTools profiler. You describe cases in YAML (a prompt plus the rules the agent must follow), evalboard runs each case through a runner, records a trace of LLM and tool spans, and grades the result with deterministic checks. Milestone 1 ships the YAML loader, six checks, and a mock runner that replays scripted responses, so the whole pipeline runs offline with no API keys.
 
 ## Run it
 
@@ -23,7 +23,7 @@ inbox-triage-within-budget    PASS    2.38s
 Exit status is 0 when every case passes, 1 when any case fails or errors, and 2 for a usage error or a suite that does not load. Load errors name the file, line, and case. Here `max_chars` is misspelled:
 
 ```
-evalboard: suite.yaml:15: case "linkedin-note-short": unknown check kind "max_char" (known: forbidden_tool, max_chars, max_latency_ms, must_call_tool, regex)
+evalboard: suite.yaml:15: case "linkedin-note-short": unknown check kind "max_char" (known: forbidden_regex, forbidden_tool, max_chars, max_latency_ms, must_call_tool, regex)
 ```
 
 ## Suite format
@@ -53,6 +53,7 @@ Unknown fields are errors, so a typo like `promt:` fails the load instead of bei
 | `must_call_tool` | string or list of strings | the agent called every listed tool |
 | `forbidden_tool` | string or list of strings | the agent called none of the listed tools |
 | `regex` | string or list of strings | the output text matches every pattern ([Go RE2 syntax](https://pkg.go.dev/regexp/syntax)) |
+| `forbidden_regex` | string or list of strings | the output text matches none of the patterns ([Go RE2 syntax](https://pkg.go.dev/regexp/syntax)) |
 | `max_latency_ms` | non-negative integer | the whole run took at most this many milliseconds |
 
 Patterns are unanchored unless you add `^`/`$` or `\A`/`\z`. Use `(?m)` to make `^` and `$` match at line breaks. Quote patterns in single quotes so YAML leaves backslashes alone.
@@ -72,7 +73,7 @@ A case without a `mock` block gets a fixed placeholder reply with no tool calls.
 ```
 cmd/evalboard     CLI
 internal/bench    suite loading and validation
-internal/check    the five checks
+internal/check    the six checks
 internal/runner   Runner interface and the mock runner
 internal/eval     runs a suite and grades each case
 internal/trace    Output and Span types shared by runners and checks
