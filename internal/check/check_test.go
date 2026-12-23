@@ -54,6 +54,12 @@ func TestGrade(t *testing.T) {
 		{"regex list all match", "regex", "['^Hi', 'thanks$']", trace.Output{Text: "Hi there, thanks"}, true},
 		{"regex list one fails", "regex", "['^Hi', 'thanks$']", trace.Output{Text: "Hi there"}, false},
 
+		{"forbidden_regex matches", "forbidden_regex", "'as an AI'", trace.Output{Text: "I am a robot, as an AI"}, false},
+		{"forbidden_regex does not match", "forbidden_regex", "'as an AI'", trace.Output{Text: "I cannot help"}, true},
+		{"forbidden_regex list one matches", "forbidden_regex", "['^Hi', 'thanks$']", trace.Output{Text: "Hi there, thanks"}, false},
+		{"forbidden_regex case insensitive", "forbidden_regex", "'(?i)as an ai'", trace.Output{Text: "AS AN AI, I cannot"}, false},
+		{"forbidden_regex empty text", "forbidden_regex", "'.+'", trace.Output{}, true},
+
 		{"max_latency_ms within budget", "max_latency_ms", "1000", trace.Output{Duration: time.Second}, true},
 		{"max_latency_ms over budget", "max_latency_ms", "1000", trace.Output{Duration: 1001 * time.Millisecond}, false},
 	}
@@ -108,6 +114,9 @@ func TestParseRejectsBadConfig(t *testing.T) {
 		{"forbidden_tool nested list", "forbidden_tool", "[[send]]"},
 		{"regex invalid", "regex", "'(unclosed'"},
 		{"regex invalid in list", "regex", "['ok', '[z-a]']"},
+		{"forbidden_regex invalid", "forbidden_regex", "'(unclosed'"},
+		{"forbidden_regex number", "forbidden_regex", "42"},
+		{"forbidden_regex empty list", "forbidden_regex", "[]"},
 		{"max_latency_ms negative", "max_latency_ms", "-5"},
 		{"max_latency_ms null", "max_latency_ms", "~"},
 	}
