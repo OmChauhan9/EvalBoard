@@ -59,7 +59,7 @@ type brokenRunner struct{}
 
 func (brokenRunner) Name() string { return "broken" }
 
-func (brokenRunner) Run(context.Context, bench.Case) (trace.Output, error) {
+func (brokenRunner) Run(context.Context, bench.Case, string) (trace.Output, error) {
 	return trace.Output{}, errors.New("agent crashed")
 }
 

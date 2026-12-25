@@ -61,7 +61,7 @@ func (r CaseResult) Status() Status {
 func Run(ctx context.Context, suite bench.Suite, r runner.Runner) []CaseResult {
 	results := make([]CaseResult, 0, len(suite.Cases))
 	for _, c := range suite.Cases {
-		out, err := r.Run(ctx, c)
+		out, err := r.Run(ctx, c, "")
 		res := CaseResult{CaseID: c.ID, Output: out, Err: err}
 		if err == nil {
 			for _, ch := range c.Checks {
