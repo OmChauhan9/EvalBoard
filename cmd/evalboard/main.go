@@ -74,7 +74,7 @@ func runSuite(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	results := eval.Run(context.Background(), suite, r)
+	results := eval.Run(context.Background(), suite, r, eval.Options{})
 	counts := map[eval.Status]int{}
 	for _, res := range results {
 		counts[res.Status()]++

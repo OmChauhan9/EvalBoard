@@ -3,12 +3,19 @@ package eval_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/OmChauhan9/evalboard/internal/bench"
+	"github.com/OmChauhan9/evalboard/internal/check"
 	"github.com/OmChauhan9/evalboard/internal/eval"
 	"github.com/OmChauhan9/evalboard/internal/runner"
 	"github.com/OmChauhan9/evalboard/internal/trace"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestRuleFollowSuiteWithMockRunner(t *testing.T) {
@@ -29,7 +36,7 @@ func TestRuleFollowSuiteWithMockRunner(t *testing.T) {
 		"commit-message-format":        eval.Pass,
 		"inbox-triage-within-budget":   eval.Pass,
 	}
-	results := eval.Run(context.Background(), suite, mock)
+	results := eval.Run(context.Background(), suite, mock, eval.Options{})
 	if len(results) != len(want) {
 		t.Fatalf("got %d results, want %d", len(results), len(want))
 	}
@@ -65,11 +72,122 @@ func (brokenRunner) Run(context.Context, bench.Case, string) (trace.Output, erro
 
 func TestRunnerErrorIsErrorStatus(t *testing.T) {
 	suite := bench.Suite{Cases: []bench.Case{{ID: "a", Prompt: "p"}}}
-	results := eval.Run(context.Background(), suite, brokenRunner{})
+	results := eval.Run(context.Background(), suite, brokenRunner{}, eval.Options{})
 	if len(results) != 1 {
 		t.Fatalf("got %d results, want 1", len(results))
 	}
 	if got := results[0].Status(); got != eval.Error {
 		t.Errorf("status %s, want ERROR", got)
+	}
+}
+
+type concurrentProbeRunner struct {
+	active  atomic.Int32
+	peak    atomic.Int32
+	mu      sync.Mutex
+	dirs    map[string]bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (*concurrentProbeRunner) Name() string { return "probe" }
+
+func (p *concurrentProbeRunner) Run(_ context.Context, c bench.Case, workDir string) (trace.Output, error) {
+	cur := p.active.Add(1)
+	defer p.active.Add(-1)
+
+	for {
+		prev := p.peak.Load()
+		if cur <= prev || p.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	p.mu.Lock()
+	p.dirs[workDir] = true
+	p.mu.Unlock()
+
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	<-p.release
+	return trace.Output{Text: "ok " + c.ID, Duration: 10 * time.Millisecond}, nil
+}
+
+func TestRunBoundedConcurrencyAndOrder(t *testing.T) {
+	const limit = 2
+	const total = 6
+
+	cases := make([]bench.Case, total)
+	for i := range total {
+		cases[i] = bench.Case{ID: fmt.Sprintf("case-%d", i), Prompt: "p"}
+	}
+	probe := &concurrentProbeRunner{
+		dirs:    map[string]bool{},
+		started: make(chan struct{}, total),
+		release: make(chan struct{}),
+	}
+
+	done := make(chan []eval.CaseResult, 1)
+	go func() {
+		done <- eval.Run(context.Background(), bench.Suite{Cases: cases}, probe, eval.Options{Concurrency: limit})
+	}()
+
+	// Wait for two workers to enter concurrently, then release all.
+	for range limit {
+		select {
+		case <-probe.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("workers did not start concurrently")
+		}
+	}
+	close(probe.release)
+
+	results := <-done
+	if len(results) != total {
+		t.Fatalf("got %d results, want %d", len(results), total)
+	}
+	for i, r := range results {
+		wantID := fmt.Sprintf("case-%d", i)
+		if r.CaseID != wantID {
+			t.Errorf("results[%d].CaseID = %q, want %q", i, r.CaseID, wantID)
+		}
+	}
+	if peak := probe.peak.Load(); peak != limit {
+		t.Errorf("peak concurrency = %d, want %d", peak, limit)
+	}
+	if len(probe.dirs) != total {
+		t.Errorf("saw %d distinct sandbox dirs, want %d", len(probe.dirs), total)
+	}
+}
+
+func TestKeepSandboxOnlyOnFailure(t *testing.T) {
+	var maxFive yaml.Node
+	if err := yaml.Unmarshal([]byte("5"), &maxFive); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := check.Parse("max_chars", maxFive.Content[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	suite := bench.Suite{
+		Cases: []bench.Case{
+			{ID: "passes", Prompt: "p", Checks: []check.Check{ch}, Mock: &bench.MockResponse{Text: "ok"}},
+			{ID: "fails", Prompt: "p", Checks: []check.Check{ch}, Mock: &bench.MockResponse{Text: "too long text"}},
+		},
+	}
+	mock, _ := runner.Lookup("mock")
+	results := eval.Run(context.Background(), suite, mock, eval.Options{KeepSandbox: true})
+
+	if results[0].SandboxDir != "" {
+		t.Errorf("passing case kept sandbox: %q", results[0].SandboxDir)
+	}
+	if results[1].SandboxDir == "" {
+		t.Fatal("failing case did not keep sandbox")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(results[1].SandboxDir) })
+	if _, err := os.Stat(results[1].SandboxDir); err != nil {
+		t.Errorf("kept sandbox path missing: %v", err)
 	}
 }
