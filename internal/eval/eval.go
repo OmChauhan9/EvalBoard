@@ -65,7 +65,7 @@ func Run(ctx context.Context, suite bench.Suite, r runner.Runner) []CaseResult {
 		res := CaseResult{CaseID: c.ID, Output: out, Err: err}
 		if err == nil {
 			for _, ch := range c.Checks {
-				res.Verdicts = append(res.Verdicts, ch.Grade(out))
+				res.Verdicts = append(res.Verdicts, ch.Grade(ctx, out))
 			}
 		}
 		results = append(results, res)
