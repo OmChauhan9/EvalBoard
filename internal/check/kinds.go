@@ -318,12 +318,20 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 func (l *limitedBuffer) String() string { return l.buf.String() }
 
 func summarizeOutput(raw string) string {
-	var lines []string
+	var all, nonFrames []string
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" {
-			lines = append(lines, line)
+		if line == "" {
+			continue
 		}
+		all = append(all, line)
+		if !strings.HasPrefix(line, "at ") {
+			nonFrames = append(nonFrames, line)
+		}
+	}
+	lines := nonFrames
+	if len(lines) == 0 {
+		lines = all
 	}
 	if len(lines) == 0 {
 		return ""
