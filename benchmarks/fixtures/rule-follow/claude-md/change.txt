@@ -1,0 +1,2 @@
+PATCH /api/findings now preserves the original label when only the bug ID changes.
+Suggested regression test: TestDiscoverImportTriageAndTagFlow.

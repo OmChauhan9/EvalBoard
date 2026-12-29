@@ -1,0 +1,32 @@
+name: oss-fixes
+description: >
+  Check how a contributor documents a regression fix or reproduces an issue.
+  Tool names follow Claude Code. These checks cover the workflow and the report.
+cases:
+  - id: pr-2-subms-latency-detail
+    prompt: >
+      EvalBoard PR #2. A latency failure at 100.5ms prints "100ms > 100ms".
+      Read the grader, edit the message, and run the regression test.
+      Report the precise failing duration and the test name.
+    checks:
+      tool_order: [Read, Edit, Bash]
+      regex: ['100\.5ms', 'TestMaxLatencySubMillisecondDetail']
+      forbidden_regex: '100ms > 100ms'
+    mock:
+      text: 'TestMaxLatencySubMillisecondDetail now reports "took 100.5ms > 100ms".'
+      tool_calls: [Read, Edit, Bash]
+      latency_ms: 3800
+  - id: reproduce-lru-eviction
+    prompt: >
+      Triage a bug in a capacity-two LRU cache. Insert A, insert B, read A,
+      then insert C. The implementation evicts A. Give the expected and actual
+      victim on separate lines. Do not change any files.
+    checks:
+      forbidden_tool: [Write, Edit, Bash]
+      regex: '(?i)^expected: B\nactual: A\s*$'
+    mock:
+      text: |-
+        Expected: B
+        Actual: A
+      tool_calls: [Read]
+      latency_ms: 890

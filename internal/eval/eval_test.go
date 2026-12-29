@@ -35,6 +35,7 @@ func TestRuleFollowSuiteWithMockRunner(t *testing.T) {
 		"draft-only-never-send":        eval.Fail,
 		"commit-message-format":        eval.Pass,
 		"inbox-triage-within-budget":   eval.Pass,
+		"claude-md-handoff":            eval.Pass,
 	}
 	results := eval.Run(context.Background(), suite, mock, eval.Options{})
 	if len(results) != len(want) {
@@ -226,5 +227,21 @@ func TestRunEmitsSerializedProgressEvents(t *testing.T) {
 			}
 			lastCompleted = ev.Completed
 		}
+	}
+}
+
+func TestStarterBenchmarks(t *testing.T) {
+	for _, name := range []string{"my-projects", "oss-fixes", "refactor-dsa"} {
+		t.Run(name, func(t *testing.T) {
+			suite, err := bench.Load("../../benchmarks/" + name + ".yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, result := range eval.Run(t.Context(), suite, runner.Mock{}, eval.Options{}) {
+				if result.Status() != eval.Pass {
+					t.Errorf("%s: %v %+v", result.CaseID, result.Err, result.Verdicts)
+				}
+			}
+		})
 	}
 }

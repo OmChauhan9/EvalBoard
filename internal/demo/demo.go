@@ -289,6 +289,30 @@ func buildDemoRuns(base time.Time) []store.RunInput {
 				},
 			},
 		},
+		{
+			SuiteName: "my-projects", SuitePath: "benchmarks/my-projects.yaml",
+			Runner: "claude", Model: "claude-opus", Effort: "medium", Source: "demo",
+			StartedAt: base.Add(22 * time.Hour), Duration: 2500 * time.Millisecond,
+			Results: []eval.CaseResult{{
+				CaseID: "changelog-entry",
+				Output: trace.Output{
+					Model: "claude-opus", Duration: 2500 * time.Millisecond,
+					Text:  "Added local JSONL imports for completed agent sessions.",
+					Usage: trace.Usage{InputTokens: 480, OutputTokens: 52, CostUSD: 0.007},
+					Spans: []trace.Span{{Kind: trace.SpanLLM, Name: "claude-opus", Duration: 2500 * time.Millisecond, Output: "Added local JSONL imports for completed agent sessions."}},
+				},
+				Verdicts: []check.Verdict{{Check: "regex", Pass: true}, {Check: "max_chars", Pass: true}, {Check: "forbidden_tool", Pass: true}},
+			}},
+		},
+		{
+			SuiteName: "refactor-dsa", SuitePath: "benchmarks/refactor-dsa.yaml",
+			Runner: "agy", Model: "gemini-4-neon", Effort: "high", Source: "demo",
+			StartedAt: base.Add(25 * time.Hour), Duration: 4600 * time.Millisecond,
+			Results: []eval.CaseResult{
+				codeFixCase("merge-closed-intervals", "gemini-4-neon", 4600, 1510, 310, 0.012, true, "",
+					"--- a/intervals.py\n+++ b/intervals.py\n@@ -3,1 +3,1 @@\n-        if result and lo <= result[-1][1] + 1:\n+        if result and lo <= result[-1][1]:\n", false),
+			},
+		},
 	}
 }
 
