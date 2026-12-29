@@ -62,6 +62,32 @@ func Lookup(name string) (Runner, error) {
 	return New(name, Config{})
 }
 
+// CheckGuardrail enforces ToS safety rules before launching live CLI runners.
+// mock is always allowed; claude requires ANTHROPIC_API_KEY (Commercial API)
+// for automated or parallel runs unless allowCLI opts into sequential runs;
+// agy defaults to single-user sequential runs unless allowCLI overrides it.
+func CheckGuardrail(runnerName string, concurrency int, allowCLI bool, getenv func(string) string) error {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	switch runnerName {
+	case "claude":
+		if strings.TrimSpace(getenv("ANTHROPIC_API_KEY")) == "" {
+			if !allowCLI {
+				return errors.New("refusing --runner claude without ANTHROPIC_API_KEY: automated headless runs on consumer OAuth logins risk ToS enforcement; set ANTHROPIC_API_KEY, pass --allow-cli-runner with --concurrency 1 to opt in, or use --runner mock")
+			}
+			if concurrency > 1 {
+				return fmt.Errorf("refusing --runner claude with --concurrency %d without ANTHROPIC_API_KEY: parallel headless runs require a Commercial API key (use --concurrency 1 with --allow-cli-runner, or set ANTHROPIC_API_KEY)", concurrency)
+			}
+		}
+	case "agy":
+		if concurrency > 1 && !allowCLI {
+			return fmt.Errorf("refusing --runner agy with --concurrency %d: agy runs are limited to single-user sequential execution (--concurrency 1) unless --allow-cli-runner is explicitly passed", concurrency)
+		}
+	}
+	return nil
+}
+
 type cliResult struct {
 	stdout   []byte
 	stderr   string

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/OmChauhan9/evalboard/internal/runner"
 )
 
 func TestRunRuleFollowSuiteAndHistory(t *testing.T) {
@@ -126,28 +128,28 @@ func TestRunnerGuardrails(t *testing.T) {
 		return ""
 	}
 
-	if err := checkRunnerGuardrail("mock", 8, false, noEnv); err != nil {
+	if err := runner.CheckGuardrail("mock", 8, false, noEnv); err != nil {
 		t.Errorf("mock should always be allowed: %v", err)
 	}
-	if err := checkRunnerGuardrail("claude", 1, false, noEnv); err == nil {
+	if err := runner.CheckGuardrail("claude", 1, false, noEnv); err == nil {
 		t.Error("expected claude without ANTHROPIC_API_KEY or --allow-cli-runner to be blocked")
 	}
-	if err := checkRunnerGuardrail("claude", 2, true, noEnv); err == nil {
+	if err := runner.CheckGuardrail("claude", 2, true, noEnv); err == nil {
 		t.Error("expected parallel claude without ANTHROPIC_API_KEY to be blocked even with --allow-cli-runner")
 	}
-	if err := checkRunnerGuardrail("claude", 1, true, noEnv); err != nil {
+	if err := runner.CheckGuardrail("claude", 1, true, noEnv); err != nil {
 		t.Errorf("expected sequential claude with --allow-cli-runner to pass: %v", err)
 	}
-	if err := checkRunnerGuardrail("claude", 4, false, withKey); err != nil {
+	if err := runner.CheckGuardrail("claude", 4, false, withKey); err != nil {
 		t.Errorf("expected claude with ANTHROPIC_API_KEY to pass: %v", err)
 	}
-	if err := checkRunnerGuardrail("agy", 1, false, noEnv); err != nil {
+	if err := runner.CheckGuardrail("agy", 1, false, noEnv); err != nil {
 		t.Errorf("expected sequential agy to pass: %v", err)
 	}
-	if err := checkRunnerGuardrail("agy", 2, false, noEnv); err == nil {
+	if err := runner.CheckGuardrail("agy", 2, false, noEnv); err == nil {
 		t.Error("expected parallel agy without --allow-cli-runner to be blocked")
 	}
-	if err := checkRunnerGuardrail("agy", 2, true, noEnv); err != nil {
+	if err := runner.CheckGuardrail("agy", 2, true, noEnv); err != nil {
 		t.Errorf("expected parallel agy with --allow-cli-runner to pass: %v", err)
 	}
 

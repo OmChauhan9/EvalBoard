@@ -54,7 +54,7 @@ func (c *Claude) Run(ctx context.Context, bc bench.Case, workDir string) (trace.
 		return trace.Output{}, ctx.Err()
 	}
 
-	out, parseErr := parseClaudeStream(bytes.NewReader(res.stdout), res.duration)
+	out, parseErr := ParseClaudeStream(bytes.NewReader(res.stdout), res.duration)
 	if parseErr != nil {
 		var cliErr *structuredCLIError
 		if errors.As(parseErr, &cliErr) {
@@ -109,6 +109,7 @@ type claudeContent struct {
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
 }
 
 type claudeUsage struct {
@@ -129,7 +130,9 @@ func (u *claudeUsage) toTrace(cost float64) trace.Usage {
 	}
 }
 
-func parseClaudeStream(r io.Reader, wall time.Duration) (trace.Output, error) {
+// ParseClaudeStream decodes NDJSON output from `claude -p --output-format stream-json`
+// into a trace.Output with LLM/tool spans, duration, and token/cost usage.
+func ParseClaudeStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64<<10), 4<<20)
 
@@ -237,6 +240,9 @@ func parseClaudeStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 					continue
 				}
 				out.Spans[idx].Output = extractToolResultText(block.Content)
+				if block.IsError {
+					out.Spans[idx].Failed = true
+				}
 				if started, ok := toolStart[block.ToolUseID]; ok && !ts.IsZero() && ts.After(started) {
 					out.Spans[idx].Duration = ts.Sub(started)
 				}
