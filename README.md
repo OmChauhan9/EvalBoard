@@ -29,11 +29,14 @@ Run the sandboxed **Code Fix** suite (runs real Python `unittest` and Java tests
 go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner mock --concurrency 3
 ```
 
-Run against locally authenticated subscription CLIs (zero paid API keys):
+Run against live CLIs (see [Runner safety & ToS guardrails](#sandboxing--safety)):
 
 ```sh
-go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner claude --concurrency 3 --timeout 3m
-go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner agy --model gemini-4-neon --effort high --concurrency 3
+# Claude CLI with a Commercial API key (parallel runs allowed)
+ANTHROPIC_API_KEY=... go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner claude --concurrency 3 --timeout 3m
+
+# Antigravity CLI for personal, single-user sequential runs
+go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner agy --model gemini-4-neon --effort high --concurrency 1
 ```
 
 Inspect past runs stored in SQLite (`data/evalboard.db`):
@@ -54,6 +57,7 @@ go run ./cmd/evalboard runs show 1
 | `--timeout` | `0` | Optional per-case timeout (e.g. `2m`, `90s`) |
 | `--db` | `data/evalboard.db` | SQLite database path (`--db ""` skips saving) |
 | `--keep-sandbox` | `false` | Preserve failed/errored temp sandboxes on disk for inspection |
+| `--allow-cli-runner` | `false` | Explicit opt-in for non-API-key sequential `claude` runs or parallel `agy` runs |
 
 Exit status is `0` when every case passes, `1` when any case fails or errors, and `2` for a usage, suite load, or storage error. Load errors name the file, line, and case:
 
@@ -64,6 +68,12 @@ evalboard: suite.yaml:15: case "linkedin-note-short": unknown check kind "max_ch
 ## Sandboxing & safety
 
 Each case executes inside a fresh temporary directory created under the OS temp folder (with any `sandbox:` fixture files copied into it), so your repository files are never mutated. Both CLI adapters run non-interactively without bypassing permissions (`claude` uses `--permission-mode acceptEdits --permission-prompts none`; `agy` uses `--mode accept-edits --sandbox`). In v1/Milestone 2, the temp folder isolates files rather than providing full OS containerization.
+
+**Runner ToS guardrails:**
+- **`mock`** is the safe default for offline and automated CI/benchmark runs.
+- **`claude`** requires `ANTHROPIC_API_KEY` (Commercial API) for automated or parallel runs. Without `ANTHROPIC_API_KEY`, `evalboard` refuses to launch `claude` unless you explicitly pass `--allow-cli-runner` with `--concurrency 1`, preventing accidental parallel headless loops against consumer OAuth logins.
+- **`agy`** is intended for personal, user-initiated single-user runs and defaults to sequential execution (`--concurrency 1`, requiring `--allow-cli-runner` to override).
+- Upcoming Milestone 3 adds **Import & Grade** mode so you can grade completed local session transcripts with zero live automation against consumer subscriptions.
 
 ## Suite format
 

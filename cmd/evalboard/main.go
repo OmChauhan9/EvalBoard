@@ -27,7 +27,8 @@ const defaultDBPath = "data/evalboard.db"
 
 const usage = `usage:
   evalboard run <suite.yaml> [--runner mock|claude|agy] [--model NAME] [--effort LEVEL]
-                             [--concurrency N] [--timeout DURATION] [--db PATH] [--keep-sandbox]
+                             [--concurrency N] [--timeout DURATION] [--db PATH]
+                             [--keep-sandbox] [--allow-cli-runner]
   evalboard runs list [--db PATH] [--limit N]
   evalboard runs show <id> [--db PATH]
 
@@ -70,6 +71,7 @@ func runSuite(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 0, "optional per-case timeout (e.g. 2m)")
 	dbPath := fs.String("db", defaultDBPath, "SQLite database path (empty disables saving)")
 	keepSandbox := fs.Bool("keep-sandbox", false, "keep temp sandbox directories for failed/errored cases")
+	allowCLIRunner := fs.Bool("allow-cli-runner", false, "explicit opt-in for non-API-key claude runs or parallel agy runs")
 
 	positional, err := parseInterspersed(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -95,6 +97,10 @@ func runSuite(args []string, stdout, stderr io.Writer) int {
 
 	r, err := runner.New(*runnerName, runner.Config{Model: *model, Effort: *effort})
 	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: %v\n", err)
+		return 2
+	}
+	if err := checkRunnerGuardrail(r.Name(), *concurrency, *allowCLIRunner, os.Getenv); err != nil {
 		fmt.Fprintf(stderr, "evalboard: %v\n", err)
 		return 2
 	}
@@ -413,6 +419,25 @@ func details(r eval.CaseResult) string {
 		}
 	}
 	return strings.Join(failed, "; ")
+}
+
+func checkRunnerGuardrail(runnerName string, concurrency int, allowCLI bool, getenv func(string) string) error {
+	switch runnerName {
+	case "claude":
+		if strings.TrimSpace(getenv("ANTHROPIC_API_KEY")) == "" {
+			if !allowCLI {
+				return errors.New("refusing --runner claude without ANTHROPIC_API_KEY: automated headless runs on consumer OAuth logins risk ToS enforcement; set ANTHROPIC_API_KEY, pass --allow-cli-runner with --concurrency 1 to opt in, or use --runner mock")
+			}
+			if concurrency > 1 {
+				return fmt.Errorf("refusing --runner claude with --concurrency %d without ANTHROPIC_API_KEY: parallel headless runs require a Commercial API key (use --concurrency 1 with --allow-cli-runner, or set ANTHROPIC_API_KEY)", concurrency)
+			}
+		}
+	case "agy":
+		if concurrency > 1 && !allowCLI {
+			return fmt.Errorf("refusing --runner agy with --concurrency %d: agy runs are limited to single-user sequential execution (--concurrency 1) unless --allow-cli-runner is explicitly passed", concurrency)
+		}
+	}
+	return nil
 }
 
 func formatUsage(u trace.Usage) string {

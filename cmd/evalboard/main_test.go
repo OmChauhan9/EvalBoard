@@ -117,6 +117,49 @@ func TestRunUsageErrors(t *testing.T) {
 	}
 }
 
+func TestRunnerGuardrails(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	withKey := func(k string) string {
+		if k == "ANTHROPIC_API_KEY" {
+			return "sk-ant-test"
+		}
+		return ""
+	}
+
+	if err := checkRunnerGuardrail("mock", 8, false, noEnv); err != nil {
+		t.Errorf("mock should always be allowed: %v", err)
+	}
+	if err := checkRunnerGuardrail("claude", 1, false, noEnv); err == nil {
+		t.Error("expected claude without ANTHROPIC_API_KEY or --allow-cli-runner to be blocked")
+	}
+	if err := checkRunnerGuardrail("claude", 2, true, noEnv); err == nil {
+		t.Error("expected parallel claude without ANTHROPIC_API_KEY to be blocked even with --allow-cli-runner")
+	}
+	if err := checkRunnerGuardrail("claude", 1, true, noEnv); err != nil {
+		t.Errorf("expected sequential claude with --allow-cli-runner to pass: %v", err)
+	}
+	if err := checkRunnerGuardrail("claude", 4, false, withKey); err != nil {
+		t.Errorf("expected claude with ANTHROPIC_API_KEY to pass: %v", err)
+	}
+	if err := checkRunnerGuardrail("agy", 1, false, noEnv); err != nil {
+		t.Errorf("expected sequential agy to pass: %v", err)
+	}
+	if err := checkRunnerGuardrail("agy", 2, false, noEnv); err == nil {
+		t.Error("expected parallel agy without --allow-cli-runner to be blocked")
+	}
+	if err := checkRunnerGuardrail("agy", 2, true, noEnv); err != nil {
+		t.Errorf("expected parallel agy with --allow-cli-runner to pass: %v", err)
+	}
+
+	// Verify CLI surfaces the guardrail with exit code 2 when ANTHROPIC_API_KEY is unset.
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"run", "../../benchmarks/rule-follow.yaml", "--runner", "claude", "--db", ""}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "ANTHROPIC_API_KEY") {
+		t.Errorf("cli guardrail = exit %d, stderr=%q; want exit 2 mentioning ANTHROPIC_API_KEY", code, stderr.String())
+	}
+}
+
 func TestHelpExitsZero(t *testing.T) {
 	for _, args := range [][]string{{"-h"}, {"run", "--help"}, {"runs", "--help"}} {
 		var stdout, stderr bytes.Buffer
