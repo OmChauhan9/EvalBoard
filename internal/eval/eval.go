@@ -133,7 +133,7 @@ func runCase(ctx context.Context, c bench.Case, r runner.Runner, opts Options) C
 
 	start := time.Now()
 	out, err := r.Run(caseCtx, c, sb.Path())
-	if err == nil && out.Duration == 0 && r.Name() != "mock" {
+	if out.Duration == 0 && r.Name() != "mock" {
 		out.Duration = time.Since(start)
 	}
 	if diff, diffErr := sb.Diff(); diffErr == nil {

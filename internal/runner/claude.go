@@ -185,26 +185,9 @@ func parseClaudeStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 				stepDur = ts.Sub(lastTime)
 			}
 			for _, block := range ev.Message.Content {
-				switch block.Type {
-				case "text":
-					if block.Text != "" {
-						msgTexts = append(msgTexts, block.Text)
-						textParts = append(textParts, block.Text)
-					}
-				case "tool_use":
-					idx := len(out.Spans)
-					out.Spans = append(out.Spans, trace.Span{
-						Kind:  trace.SpanTool,
-						Name:  block.Name,
-						Start: offset,
-						Input: compactJSON(block.Input),
-					})
-					if block.ID != "" {
-						toolSpanIdx[block.ID] = idx
-						if !ts.IsZero() {
-							toolStart[block.ID] = ts
-						}
-					}
+				if block.Type == "text" && block.Text != "" {
+					msgTexts = append(msgTexts, block.Text)
+					textParts = append(textParts, block.Text)
 				}
 			}
 			msgText := strings.Join(msgTexts, "\n")
@@ -214,34 +197,31 @@ func parseClaudeStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 				if stepDur > 0 && offset >= stepDur {
 					llmStart = offset - stepDur
 				}
-				// Insert LLM span before any tool_use spans emitted in the same turn.
-				llmSpan := trace.Span{
+				out.Spans = append(out.Spans, trace.Span{
 					Kind:     trace.SpanLLM,
 					Name:     nonEmpty(model, "claude"),
 					Start:    llmStart,
 					Duration: stepDur,
 					Output:   msgText,
 					Usage:    msgUsage,
+				})
+			}
+			for _, block := range ev.Message.Content {
+				if block.Type != "tool_use" {
+					continue
 				}
-				insertAt := len(out.Spans)
-				for _, block := range ev.Message.Content {
-					if block.Type == "tool_use" && block.ID != "" {
-						if idx, ok := toolSpanIdx[block.ID]; ok && idx < insertAt {
-							insertAt = idx
-						}
+				idx := len(out.Spans)
+				out.Spans = append(out.Spans, trace.Span{
+					Kind:  trace.SpanTool,
+					Name:  block.Name,
+					Start: offset,
+					Input: compactJSON(block.Input),
+				})
+				if block.ID != "" {
+					toolSpanIdx[block.ID] = idx
+					if !ts.IsZero() {
+						toolStart[block.ID] = ts
 					}
-				}
-				if insertAt < len(out.Spans) {
-					out.Spans = append(out.Spans, trace.Span{})
-					copy(out.Spans[insertAt+1:], out.Spans[insertAt:])
-					out.Spans[insertAt] = llmSpan
-					for id, idx := range toolSpanIdx {
-						if idx >= insertAt {
-							toolSpanIdx[id] = idx + 1
-						}
-					}
-				} else {
-					out.Spans = append(out.Spans, llmSpan)
 				}
 			}
 		case "user":

@@ -111,9 +111,12 @@ func (d *Dir) Diff() (string, error) {
 }
 
 func copyTree(srcDir, dstDir string) error {
-	info, err := os.Stat(srcDir)
+	info, err := os.Lstat(srcDir)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("symlinks are not allowed in sandbox fixtures: %s", srcDir)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", srcDir)

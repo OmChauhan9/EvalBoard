@@ -285,6 +285,9 @@ func (c testsPass) Grade(ctx context.Context, out trace.Output) Verdict {
 	if err == nil {
 		return pass(c.Kind())
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fail(c.Kind(), "case timed out")
+	}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		return fail(c.Kind(), "timed out after %s", c.timeout)
 	}
