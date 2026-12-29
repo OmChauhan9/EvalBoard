@@ -615,7 +615,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, f RunFilter) ([]RunSummary
 	}
 	defer rows.Close()
 
-	var runs []RunSummary
+	runs := []RunSummary{}
 	for rows.Next() {
 		r, err := scanRunSummary(rows)
 		if err != nil {
@@ -719,35 +719,43 @@ func (s *Store) GetRun(ctx context.Context, id int64) (RunDetail, error) {
 	return detail, nil
 }
 
-// UpdateFinding changes a review finding's label and optional ground-truth bug
-// match, returning the updated finding and recomputed case review metrics.
-func (s *Store) UpdateFinding(ctx context.Context, findingID int64, label review.Label, groundTruthID string) (review.Finding, review.Metrics, error) {
-	parsed, err := review.ParseLabel(string(label))
-	if err != nil {
-		return review.Finding{}, review.Metrics{}, err
-	}
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE review_findings
-		SET label = ?, ground_truth_id = ?
-		WHERE id = ?`, string(parsed), strings.TrimSpace(groundTruthID), findingID)
-	if err != nil {
-		return review.Finding{}, review.Metrics{}, err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return review.Finding{}, review.Metrics{}, ErrNotFound
-	}
-
-	var f review.Finding
-	var lbl string
-	err = s.db.QueryRowContext(ctx, `
+// UpdateFinding updates a review finding's label and/or ground-truth bug match.
+// Nil pointer arguments preserve the existing stored value; non-nil empty
+// strings explicitly clear/reset the field.
+func (s *Store) UpdateFinding(ctx context.Context, findingID int64, label *review.Label, groundTruthID *string) (review.Finding, review.Metrics, error) {
+	var (
+		f   review.Finding
+		lbl string
+	)
+	err := s.db.QueryRowContext(ctx, `
 		SELECT id, case_result_id, title, detail, file_path, line, label, ground_truth_id
 		FROM review_findings WHERE id = ?`, findingID).
 		Scan(&f.ID, &f.CaseResultID, &f.Title, &f.Detail, &f.FilePath, &f.Line, &lbl, &f.GroundTruthID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return review.Finding{}, review.Metrics{}, ErrNotFound
+	}
 	if err != nil {
 		return review.Finding{}, review.Metrics{}, err
 	}
 	f.Label = review.Label(lbl)
+
+	if label != nil {
+		parsed, err := review.ParseLabel(string(*label))
+		if err != nil {
+			return review.Finding{}, review.Metrics{}, err
+		}
+		f.Label = parsed
+	}
+	if groundTruthID != nil {
+		f.GroundTruthID = strings.TrimSpace(*groundTruthID)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE review_findings
+		SET label = ?, ground_truth_id = ?
+		WHERE id = ?`, string(f.Label), f.GroundTruthID, findingID); err != nil {
+		return review.Finding{}, review.Metrics{}, err
+	}
 
 	metrics, err := s.caseReviewMetrics(ctx, f.CaseResultID)
 	if err != nil {
@@ -893,7 +901,7 @@ func (a *benchAccum) toScore(suiteName string) BenchmarkScore {
 		if agg.GroundTruth > 0 {
 			score.ScorePct = agg.RecallPct
 		}
-		if agg.Valid+agg.Plausible+agg.Wrong > 0 {
+		if agg.GroundTruth > 0 || agg.Valid+agg.Plausible+agg.Wrong > 0 {
 			score.WrongPct = agg.WrongPct
 		}
 	}
@@ -1032,24 +1040,6 @@ func (s *Store) BenchmarkView(ctx context.Context, suiteName string, limit int) 
 		Variants:  variants,
 		Runs:      runs,
 	}, nil
-}
-
-// ListSuiteNames returns distinct suite names recorded in the database.
-func (s *Store) ListSuiteNames(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT suite_name FROM runs ORDER BY suite_name ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-	}
-	return names, rows.Err()
 }
 
 // ErrorAnalysis returns aggregated failure-mode tag counts and trace-health

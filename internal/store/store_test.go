@@ -170,7 +170,9 @@ func TestReviewFindingsTagsStandingsAndErrorAnalysis(t *testing.T) {
 	}
 
 	// Triage finding #1 as valid matching bug-1.
-	updated, metrics, err := st.UpdateFinding(ctx, detail.Cases[0].Findings[0].ID, review.LabelValid, "bug-1")
+	lblValid := review.LabelValid
+	gtBug := "bug-1"
+	updated, metrics, err := st.UpdateFinding(ctx, detail.Cases[0].Findings[0].ID, &lblValid, &gtBug)
 	if err != nil {
 		t.Fatalf("UpdateFinding: %v", err)
 	}

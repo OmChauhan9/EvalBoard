@@ -271,6 +271,9 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 			}
 		} else if len(suite.Cases) == 1 {
 			matched = &suite.Cases[0]
+		} else {
+			fmt.Fprintf(stderr, "evalboard: --case is required when importing against multi-case suite %s (%d cases)\n", *suitePath, len(suite.Cases))
+			return 2
 		}
 		if matched != nil {
 			if res.CaseID == "" {
@@ -278,9 +281,6 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 			}
 			res.Verdicts = importer.GradeChecks(context.Background(), parsed.Output, matched.Checks)
 			res.GroundTruthCount = len(matched.GroundTruth)
-			if len(matched.GroundTruth) > 0 {
-				res.Findings = review.ExtractFindings(parsed.Output.Text)
-			}
 		}
 	}
 	if len(res.Findings) == 0 {
@@ -493,6 +493,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	select {
 	case <-ctx.Done():
+		apiSrv.Cancel()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)

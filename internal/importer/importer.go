@@ -46,7 +46,14 @@ func ParseFile(path string) (ParsedSession, error) {
 		return ParsedSession{}, err
 	}
 	defer f.Close()
-	return ParseReader(io.LimitReader(f, maxTranscriptBytes))
+	sess, err := ParseReader(io.LimitReader(f, maxTranscriptBytes))
+	if err != nil {
+		return ParsedSession{}, err
+	}
+	if sess.SessionID == "" {
+		sess.SessionID = inferSessionID(path)
+	}
+	return sess, nil
 }
 
 // ParseReader auto-detects the transcript format and parses it into a

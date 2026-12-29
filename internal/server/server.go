@@ -81,6 +81,11 @@ func New(cfg Config) *Server {
 	return s
 }
 
+// Cancel signals in-flight runs and active SSE streams to stop immediately.
+func (s *Server) Cancel() {
+	s.cancel()
+}
+
 // Close cancels in-flight async run jobs and waits for them to finish before
 // the caller closes the SQLite store.
 func (s *Server) Close() {
@@ -272,9 +277,6 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if runs == nil {
-		runs = []store.RunSummary{}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
@@ -445,27 +447,32 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)
-	replay, ch, cancel := job.subscribe()
+	notify, cancel := job.watch()
 	defer cancel()
 
-	for _, ev := range replay {
-		if err := writeSSE(w, rc, ev); err != nil {
+	cursor := 0
+	for {
+		batch, done := job.snapshot(cursor)
+		for _, ev := range batch {
+			if err := writeSSE(w, rc, ev); err != nil {
+				return
+			}
+			cursor++
+		}
+		if done || notify == nil {
 			return
 		}
-	}
-	if ch == nil {
-		return
-	}
-
-	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev, open := <-ch:
-			if !open {
-				return
-			}
-			if err := writeSSE(w, rc, ev); err != nil {
+		case <-s.baseCtx.Done():
+			return
+		case _, ok := <-notify:
+			if !ok {
+				finalBatch, _ := job.snapshot(cursor)
+				for _, ev := range finalBatch {
+					_ = writeSSE(w, rc, ev)
+				}
 				return
 			}
 		}
@@ -584,9 +591,6 @@ func (s *Server) handleImportSession(w http.ResponseWriter, r *http.Request) {
 			}
 			caseRes.Verdicts = importer.GradeChecks(r.Context(), parsed.Output, matched.Checks)
 			caseRes.GroundTruthCount = len(matched.GroundTruth)
-			if len(matched.GroundTruth) > 0 {
-				caseRes.Findings = review.ExtractFindings(parsed.Output.Text)
-			}
 		}
 	}
 
@@ -641,19 +645,23 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Label         string `json:"label"`
-		GroundTruthID string `json:"ground_truth_id"`
+		Label         *string `json:"label"`
+		GroundTruthID *string `json:"ground_truth_id"`
 	}
 	if err := decodeJSON(w, r, maxJSONBodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	lbl, err := review.ParseLabel(req.Label)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	var labelPtr *review.Label
+	if req.Label != nil {
+		lbl, err := review.ParseLabel(*req.Label)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		labelPtr = &lbl
 	}
-	finding, metrics, err := s.store.UpdateFinding(r.Context(), id, lbl, req.GroundTruthID)
+	finding, metrics, err := s.store.UpdateFinding(r.Context(), id, labelPtr, req.GroundTruthID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("finding #%d not found", id))
 		return
@@ -827,7 +835,7 @@ func matchSuiteCase(suite bench.Suite, caseID string) (*bench.Case, error) {
 	if len(suite.Cases) == 1 {
 		return &suite.Cases[0], nil
 	}
-	return nil, nil
+	return nil, fmt.Errorf("case_id is required when importing against multi-case suite %q (%d cases)", suite.Name, len(suite.Cases))
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) error {

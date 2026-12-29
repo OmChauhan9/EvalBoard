@@ -216,6 +216,33 @@ func TestDiscoverImportTriageAndTagFlow(t *testing.T) {
 		t.Errorf("patched = %+v", patched)
 	}
 
+	// Partial PATCH omitting ground_truth_id must preserve it (S1 regression check).
+	partialReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/findings/"+strconv.FormatInt(findingID, 10), strings.NewReader(`{"label":"plausible"}`))
+	partialReq.Header.Set("Content-Type", "application/json")
+	partialResp, err := http.DefaultClient.Do(partialReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer partialResp.Body.Close()
+	var partial struct {
+		Finding review.Finding `json:"finding"`
+	}
+	_ = json.NewDecoder(partialResp.Body).Decode(&partial)
+	if partial.Finding.Label != review.LabelPlausible || partial.Finding.GroundTruthID != "sql-injection" {
+		t.Errorf("partial patch wiped field: %+v", partial.Finding)
+	}
+
+	// Multi-case suite import without case_id must fail with 400 (S2 regression check).
+	missingCaseBody, _ := json.Marshal(map[string]string{"path": sessionPath, "suite": "code-review"})
+	badImp, err := http.Post(ts.URL+"/api/import", "application/json", bytes.NewReader(missingCaseBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badImp.Body.Close()
+	if badImp.StatusCode != http.StatusBadRequest {
+		t.Errorf("import multi-case suite without case_id status = %d, want 400", badImp.StatusCode)
+	}
+
 	// 4. Add & delete failure tag, then check /api/error-analysis.
 	caseID := imported.Cases[0].ID
 	tagResp, err := http.Post(ts.URL+"/api/cases/"+strconv.FormatInt(caseID, 10)+"/tags", "application/json", strings.NewReader(`{"tag":"missing_context","note":"missed rows.Close"}`))

@@ -229,15 +229,18 @@ func peekSession(s *SessionInfo) {
 	}
 
 	if s.SessionID == "" {
-		base := filepath.Base(s.Path)
-		if base == "transcript.jsonl" {
-			// brain/<conversation-id>/.system_generated/logs/transcript.jsonl
-			s.SessionID = filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(s.Path))))
-		} else {
-			s.SessionID = strings.TrimSuffix(base, ".jsonl")
-		}
+		s.SessionID = inferSessionID(s.Path)
 	}
 	if s.Project == "" && s.Source == "claude" {
 		s.Project = filepath.Base(filepath.Dir(s.Path))
 	}
+}
+
+func inferSessionID(path string) string {
+	base := filepath.Base(path)
+	if base == "transcript.jsonl" {
+		// brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+		return filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(path))))
+	}
+	return strings.TrimSuffix(base, ".jsonl")
 }

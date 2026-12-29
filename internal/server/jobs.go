@@ -49,16 +49,16 @@ func fromEvalEvent(jobID string, ev eval.Event) StreamEvent {
 type runJob struct {
 	id string
 
-	mu     sync.Mutex
-	events []StreamEvent
-	subs   map[chan StreamEvent]struct{}
-	done   bool
+	mu      sync.Mutex
+	events  []StreamEvent
+	waiters map[chan struct{}]struct{}
+	done    bool
 }
 
 func newRunJob(id string) *runJob {
 	return &runJob{
-		id:   id,
-		subs: map[chan StreamEvent]struct{}{},
+		id:      id,
+		waiters: map[chan struct{}]struct{}{},
 	}
 }
 
@@ -69,42 +69,50 @@ func (j *runJob) publish(ev StreamEvent, terminal bool) {
 		return
 	}
 	j.events = append(j.events, ev)
-	for ch := range j.subs {
+	for ch := range j.waiters {
 		select {
-		case ch <- ev:
+		case ch <- struct{}{}:
 		default:
 		}
 	}
 	if terminal {
 		j.done = true
-		for ch := range j.subs {
+		for ch := range j.waiters {
 			close(ch)
-			delete(j.subs, ch)
+			delete(j.waiters, ch)
 		}
 	}
 }
 
-// subscribe atomically returns a snapshot of past events plus a channel for
-// subsequent events (nil if the job already completed) and an unsubscribe func.
-func (j *runJob) subscribe() (replay []StreamEvent, ch <-chan StreamEvent, cancel func()) {
+// watch registers a 1-buffered notification channel woken whenever new events
+// are appended (and closed on completion). Callers read events by cursor via
+// snapshot, so no event (including run_completed) is ever dropped under load.
+func (j *runJob) watch() (notify <-chan struct{}, cancel func()) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-
-	replay = make([]StreamEvent, len(j.events))
-	copy(replay, j.events)
 	if j.done {
-		return replay, nil, func() {}
+		return nil, func() {}
 	}
-	c := make(chan StreamEvent, 64)
-	j.subs[c] = struct{}{}
-	return replay, c, func() {
+	c := make(chan struct{}, 1)
+	j.waiters[c] = struct{}{}
+	return c, func() {
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if _, ok := j.subs[c]; ok {
-			delete(j.subs, c)
+		if _, ok := j.waiters[c]; ok {
+			delete(j.waiters, c)
 			close(c)
 		}
 	}
+}
+
+func (j *runJob) snapshot(from int) (batch []StreamEvent, done bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if from < len(j.events) {
+		batch = make([]StreamEvent, len(j.events)-from)
+		copy(batch, j.events[from:])
+	}
+	return batch, j.done
 }
 
 type jobHub struct {
