@@ -1067,7 +1067,8 @@ label small {
   }
   .standings .model {
     font-size: 13px;
-    max-width: 160px;
+    width: 145px;
+    gap: 7px;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -1105,6 +1106,23 @@ label small {
   }
   .subtitle {
     gap: 6px;
+  }
+  .standings .score {
+    flex-direction: column;
+    min-width: 0;
+    gap: 4px;
+    align-items: start;
+  }
+  .standings .track {
+    height: 8px;
+    width: 76px;
+  }
+  .standings td,
+  .standings th {
+    padding-inline: 9px;
+  }
+  .matrix :is(th, td):is(:nth-child(2), :nth-child(3)) {
+    display: none;
   }
   .fields {
     display: block;

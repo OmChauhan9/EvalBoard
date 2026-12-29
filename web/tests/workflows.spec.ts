@@ -85,13 +85,11 @@ test("local inbox and JSONL file imports grade the chosen case", async ({
   await page.getByRole("button", { name: "Import & grade" }).click();
   await expect(page.locator(".metrics")).toContainText("1 / 1");
   await page.getByRole("button", { name: "Import session" }).click();
-  await page
-    .getByLabel("Upload transcript")
-    .setInputFiles({
-      name: "test.jsonl",
-      mimeType: "application/json",
-      buffer: Buffer.from('{"type":"PLANNER_RESPONSE","content":"bad title"}'),
-    });
+  await page.getByLabel("Upload transcript").setInputFiles({
+    name: "test.jsonl",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"type":"PLANNER_RESPONSE","content":"bad title"}'),
+  });
   await page
     .getByRole("combobox", { name: "Benchmark", exact: true })
     .selectOption("rule-follow");
@@ -110,6 +108,9 @@ test("local inbox and JSONL file imports grade the chosen case", async ({
 test("narrow screens keep the run and diff accessible", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 820 });
   await page.goto("/");
+  const model = page.locator(".standings .model").first();
+  await expect(model).toBeVisible();
+  expect(await model.evaluate((el) => el.clientHeight)).toBeLessThan(80);
   await page.getByRole("link", { name: "OSS Fixes" }).click();
   await page.getByRole("link", { name: /Claude Sonnet/ }).click();
   await page.getByRole("button", { name: "Diff", exact: true }).click();
