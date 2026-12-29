@@ -1,0 +1,28 @@
+name: refactor-dsa
+description: >
+  Replace coordinate enumeration with an interval merge. Python unit tests
+  check edge cases, input preservation and a larger workload under a time limit.
+cases:
+  - id: merge-closed-intervals
+    sandbox: fixtures/refactor-dsa/intervals
+    prompt: >
+      Refactor intervals.py to merge overlapping closed intervals in O(n log n)
+      time without mutating the input. Return sorted tuples. Shared endpoints
+      overlap, but (1, 3) and (4, 5) must stay separate. Leave tests unchanged.
+    checks:
+      tests_pass: {cmd: "python3 -m unittest -v", timeout_ms: 5000}
+    mock:
+      text: Replaced coordinate expansion with a sorted sweep.
+      latency_ms: 2460
+      tool_calls: [Read, Edit, Bash]
+      files:
+        intervals.py: |
+          def merge(intervals):
+              result = []
+              for lo, hi in sorted(intervals):
+                  if result and lo <= result[-1][1]:
+                      start, end = result[-1]
+                      result[-1] = (start, max(end, hi))
+                  else:
+                      result.append((lo, hi))
+              return result

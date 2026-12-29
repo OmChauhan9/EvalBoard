@@ -24,6 +24,7 @@ import (
 	"github.com/OmChauhan9/evalboard/internal/review"
 	"github.com/OmChauhan9/evalboard/internal/runner"
 	"github.com/OmChauhan9/evalboard/internal/store"
+	"github.com/OmChauhan9/evalboard/web"
 )
 
 const (
@@ -37,16 +38,15 @@ type Config struct {
 	BenchDir       string
 	DiscoveryRoots []importer.DiscoveryRoot
 	Getenv         func(string) string
-	CORSOrigin     string
 }
 
 // Server handles REST + SSE requests for the EvalBoard UI and CLI clients.
 type Server struct {
-	store      *store.Store
-	benchDir   string
-	roots      []importer.DiscoveryRoot
-	getenv     func(string) string
-	corsOrigin string
+	store    *store.Store
+	benchDir string
+	roots    []importer.DiscoveryRoot
+	getenv   func(string) string
+	origins  *http.CrossOriginProtection
 
 	mux     *http.ServeMux
 	hub     *jobHub
@@ -61,21 +61,17 @@ func New(cfg Config) *Server {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	cors := cfg.CORSOrigin
-	if cors == "" {
-		cors = "*"
-	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:      cfg.Store,
-		benchDir:   cfg.BenchDir,
-		roots:      cfg.DiscoveryRoots,
-		getenv:     getenv,
-		corsOrigin: cors,
-		mux:        http.NewServeMux(),
-		hub:        newJobHub(),
-		baseCtx:    baseCtx,
-		cancel:     cancel,
+		store:    cfg.Store,
+		benchDir: cfg.BenchDir,
+		roots:    cfg.DiscoveryRoots,
+		getenv:   getenv,
+		origins:  http.NewCrossOriginProtection(),
+		mux:      http.NewServeMux(),
+		hub:      newJobHub(),
+		baseCtx:  baseCtx,
+		cancel:   cancel,
 	}
 	s.registerRoutes()
 	return s
@@ -93,19 +89,22 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
-// ServeHTTP adds CORS headers and routes API requests.
+// ServeHTTP keeps local session data same-origin and rejects cross-site writes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", s.corsOrigin)
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
+	if err := s.origins.Check(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	s.mux.ServeHTTP(w, r)
 }
 
 func (s *Server) registerRoutes() {
+	ui := web.Handler()
+	s.mux.Handle("GET /{$}", ui)
+	s.mux.Handle("GET /assets/", ui)
+	s.mux.Handle("GET /mark.svg", ui)
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/standings", s.handleStandings)
 	s.mux.HandleFunc("GET /api/benchmarks", s.handleListBenchmarks)
@@ -160,21 +159,33 @@ func (s *Server) handleStandings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type benchmarkCase struct {
+	ID     string   `json:"id"`
+	Checks []string `json:"checks"`
+}
+
 type benchmarkListItem struct {
-	Name             string `json:"name"`
-	Description      string `json:"description,omitempty"`
-	File             string `json:"file,omitempty"`
-	CaseCount        int    `json:"case_count,omitempty"`
-	GroundTruthCount int    `json:"ground_truth_count,omitempty"`
-	RunCount         int    `json:"run_count"`
+	Cases            []benchmarkCase `json:"cases,omitempty"`
+	Name             string          `json:"name"`
+	Description      string          `json:"description,omitempty"`
+	File             string          `json:"file,omitempty"`
+	CaseCount        int             `json:"case_count,omitempty"`
+	GroundTruthCount int             `json:"ground_truth_count,omitempty"`
+	RunCount         int             `json:"run_count"`
 }
 
 func (s *Server) handleListBenchmarks(w http.ResponseWriter, r *http.Request) {
 	byName := map[string]*benchmarkListItem{}
 	for _, info := range s.loadSuitesFromDisk() {
 		gtTotal := 0
+		cases := make([]benchmarkCase, 0, len(info.suite.Cases))
 		for _, c := range info.suite.Cases {
 			gtTotal += len(c.GroundTruth)
+			item := benchmarkCase{ID: c.ID, Checks: []string{}}
+			for _, check := range c.Checks {
+				item.Checks = append(item.Checks, check.Kind())
+			}
+			cases = append(cases, item)
 		}
 		name := info.suite.Name
 		if name == "" {
@@ -186,6 +197,7 @@ func (s *Server) handleListBenchmarks(w http.ResponseWriter, r *http.Request) {
 			File:             info.file,
 			CaseCount:        len(info.suite.Cases),
 			GroundTruthCount: gtTotal,
+			Cases:            cases,
 		}
 	}
 

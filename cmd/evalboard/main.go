@@ -363,6 +363,9 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  check %-15s %s\n", v.Check, mark)
 		}
 	}
+	if len(res.Verdicts) == 0 && res.GroundTruthCount == 0 {
+		fmt.Fprintln(stdout, "Ungraded · no applicable checks or review rubric")
+	}
 	if res.Status() != eval.Pass {
 		return 1
 	}
@@ -489,7 +492,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		errCh <- httpSrv.Serve(ln)
 	}()
 
-	fmt.Fprintf(stdout, "evalboard API listening on http://%s (db=%s, benchmarks=%s)\n", ln.Addr().String(), *dbPath, *benchDir)
+	fmt.Fprintf(stdout, "evalboard listening on http://%s (db=%s, benchmarks=%s)\n", ln.Addr().String(), *dbPath, *benchDir)
 
 	select {
 	case <-ctx.Done():
@@ -583,9 +586,13 @@ func runsList(args []string, stdout, stderr io.Writer) int {
 		if r.Usage.TotalTokens() > 0 {
 			tokens = formatUsage(r.Usage)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n",
+		passed := fmt.Sprintf("%d/%d", r.Passed, r.Total)
+		if r.Ungraded {
+			passed = "ungraded"
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.ID, r.SuiteName, r.Runner, nonEmptyStr(r.Model, "-"), nonEmptyStr(r.Source, "cli"),
-			r.Passed, r.Total, r.Duration.Round(time.Millisecond), tokens, r.StartedAt.Format(time.RFC3339))
+			passed, r.Duration.Round(time.Millisecond), tokens, r.StartedAt.Format(time.RFC3339))
 	}
 	tw.Flush()
 	return 0
@@ -653,9 +660,12 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, " repo=%s", detail.Repo)
 	}
 	fmt.Fprintf(stdout, " concurrency=%d\n", detail.Concurrency)
-	fmt.Fprintf(stdout, "Started: %s · Duration: %s · %d/%d passed · %d failed · %d errored",
-		detail.StartedAt.Format(time.RFC3339), detail.Duration.Round(time.Millisecond),
-		detail.Passed, detail.Total, detail.Failed, detail.Errored)
+	fmt.Fprintf(stdout, "Started: %s · Duration: %s", detail.StartedAt.Format(time.RFC3339), detail.Duration.Round(time.Millisecond))
+	if detail.Ungraded {
+		fmt.Fprint(stdout, " · Ungraded")
+	} else {
+		fmt.Fprintf(stdout, " · %d/%d passed · %d failed · %d errored", detail.Passed, detail.Total, detail.Failed, detail.Errored)
+	}
 	if detail.Usage.TotalTokens() > 0 {
 		fmt.Fprintf(stdout, " · %s", formatUsage(detail.Usage))
 	}
@@ -666,7 +676,11 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 	}
 
 	for _, c := range detail.Cases {
-		fmt.Fprintf(stdout, "\n[%s] %s (%s", c.Status, c.CaseID, c.Duration)
+		status := c.Status
+		if detail.Ungraded {
+			status = "UNGRADED"
+		}
+		fmt.Fprintf(stdout, "\n[%s] %s (%s", status, c.CaseID, c.Duration)
 		if c.Usage.TotalTokens() > 0 {
 			fmt.Fprintf(stdout, ", %s", formatUsage(c.Usage))
 		}

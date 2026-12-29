@@ -1,34 +1,37 @@
-# evalboard
+# EvalBoard
 
-evalboard is a local-first eval runner, transcript importer, and trace debugger for AI agents, in the spirit of JUnit plus a DevTools profiler. You describe cases in YAML (a prompt, optional sandbox fixtures, optional code-review ground truth, and deterministic rules), either **import completed local agent sessions** (ToS-safe primary workflow) or run suites inside isolated temp sandboxes, persist spans/tokens/diffs/findings in SQLite, and stream live run progress over HTTP + SSE.
+EvalBoard is a local dashboard and CLI for evaluating coding agents. Import a completed Claude Code or Antigravity session, grade it against a YAML case, and inspect the tool calls, timings, and output behind the result. Runs and annotations live in SQLite.
 
-## Run it
+![EvalBoard standings showing synthetic model scores and benchmark coverage](docs/standings.png)
 
-### 1. Start the local API + SSE server in Demo Mode (zero setup, $0)
+## Try the dashboard
 
-```sh
-go run ./cmd/evalboard serve --demo
-```
-
-Then inspect Standings, the Code Review rubric board, Error Analysis, or stream a live benchmark run via `curl`:
+Use Go 1.27.5 and Node.js 24 with npm. From the repository root, run
 
 ```sh
-# Level 1 standings across all benchmarks
-curl -s http://127.0.0.1:8080/api/standings | jq
-
-# Level 2 per-benchmark view (Code Review: Findings, Valid/Plausible/Wrong, Recall, Wrong%)
-curl -s http://127.0.0.1:8080/api/benchmarks/code-review | jq
-
-# Trigger an async mock run and watch live progress over SSE
-JOB_ID=$(curl -s -X POST http://127.0.0.1:8080/api/runs \
-  -H 'Content-Type: application/json' \
-  -d '{"suite":"code-review","runner":"mock","concurrency":2}' | jq -r .job_id)
-curl -N "http://127.0.0.1:8080/api/jobs/${JOB_ID}/events"
+make demo
 ```
 
-### 2. Import & Grade completed local sessions (ToS-safe primary workflow)
+Open [127.0.0.1:8080](http://127.0.0.1:8080). The demo uses ten synthetic runs in `data/demo.db` on first launch. The scores, times and costs are illustrative. Seeding skips databases that already have demo runs. No model account or Docker is needed.
 
-Import completed Claude Code (`~/.claude/projects/*/*.jsonl`), Antigravity/T3 (`transcript.jsonl`), or `stream-json` NDJSON transcripts into SQLite and grade deterministic checks + trace health (`failed_tool_calls`, `retry_loops`) with zero automated consumer-OAuth loops:
+1. Select **Code Reviews** in the benchmark matrix. Choose a model to open its latest graded run, or choose a specific run under **Recent runs**.
+2. In **Findings**, use ↑ and ↓ to select an issue. Press **V** for valid, **P** for plausible, **W** for wrong, or **U** to reset. Match valid findings to known bugs using **Ground truth**. Changes save immediately.
+3. Open **Code Fix** and select the demo Sonnet run. Choose `java-retry-backoff` to inspect the failing command, assertion, and diff. Tag a span or case and check **Error analysis**.
+4. Choose **Run bench** to replay a suite with the mock runner. Progress streams over SSE. Closing the dialog leaves the job running and the result appears in **Run history** once saved.
+
+Without Make, run `npm ci --prefix web`, then `npm run build --prefix web`, then `go run ./cmd/evalboard serve --demo --db data/demo.db`. Go embeds the built web files at compile time. The CLI and API also work without the frontend build.
+
+## Import your own session
+
+Stop the demo with Ctrl-C and start the same dashboard against the default database, `data/evalboard.db`.
+
+```sh
+go run ./cmd/evalboard serve
+```
+
+Choose **Import session**, select a recent local transcript or drop a JSONL file, and choose the benchmark and case that match the original task. Optionally add a model, effort, repository, commit or diff. **Import & grade** opens the saved run. Choose **Custom / trace only** to inspect a session without grading it.
+
+Imports read completed sessions without starting an agent. The inbox searches local Claude Code projects and Antigravity logs, including T3's Antigravity provider directory. Inline uploads have a 25 MiB JSON request limit. For larger requests, use the CLI with a local path.
 
 ```sh
 go run ./cmd/evalboard import /path/to/session.jsonl \
@@ -37,9 +40,27 @@ go run ./cmd/evalboard import /path/to/session.jsonl \
   --repo my-repo
 ```
 
-You can also discover recent local sessions via `GET /api/sessions` and import them with `POST /api/import`.
+### Reading scores
 
-### 3. Run benchmark suites from the CLI
+- Standings group runs by runner, model and effort. Each measured benchmark gets equal weight. The matrix shows coverage, and a dash means there is no score. Different task mixes can make rankings misleading. Filter by run source to separate real imports from demo or mock data.
+- Ordinary suites score the percentage of cases that passed. Wrong % counts failed and errored cases. For reviews with a rubric, score is recall, the percentage of known bugs matched by valid findings. Duplicate matches within a case count once. Review Wrong % divides wrong findings by labeled findings. Check passes and review quality are separate measures.
+- Imports skip `tests_pass` because a transcript has no live sandbox. Imports without any applicable checks or rubric appear as **Ungraded** in history and do not contribute to standings. Tool checks match exact names. A `Read` check alone cannot verify the file path, so inspect the span payload when the path matters.
+- Standings use up to the latest 1,000 matching runs. Run history shows up to 200. Average time is per case. Token counts and costs are totals where reported.
+
+## Starter benchmarks
+
+| Suite | What it exercises |
+| --- | --- |
+| [OSS Fixes](benchmarks/oss-fixes.yaml) | Reporting a latency regression and reproducing a cache eviction bug |
+| [Code Reviews](benchmarks/code-review.yaml) | Four PR diffs with ten known bugs and editable findings |
+| [My Projects](benchmarks/my-projects.yaml) | Changelog conventions and a read-only SQLite migration plan |
+| [Rule Follow](benchmarks/rule-follow.yaml) | Outreach and formatting constraints, tool order and a `CLAUDE.md` handoff |
+| [Code Fix](benchmarks/code-fix.yaml) | Python and Java patches graded by local tests |
+| [Refactor / DSA](benchmarks/refactor-dsa.yaml) | Closed-interval merging, including nested ranges and shared endpoints |
+
+Code Fix requires Python 3 and a JDK with `javac` and `java`. Refactor / DSA uses Python 3. Mock runs include deliberate failures to help exercise the debugger.
+
+## Run benchmark suites from the CLI
 
 ```sh
 # Rule Follow (includes tool_order check)
@@ -89,13 +110,32 @@ go run ./cmd/evalboard run benchmarks/code-fix.yaml --runner agy --model gemini-
 
 ## Sandboxing & safety
 
-Each live/mock run executes inside a fresh temporary directory created under the OS temp folder (with any `sandbox:` fixture files copied into it, rejecting symlinks), so repository files are never mutated. Both CLI adapters run non-interactively without bypassing permissions (`claude` uses `--permission-mode acceptEdits --permission-prompts none`; `agy` uses `--mode accept-edits --sandbox`).
+Keep the server on loopback. The API has no login and exposes local transcript previews, tool inputs, outputs, diffs and run controls. The dashboard uses same-origin requests. Review transcripts for secrets before importing or sharing a database.
 
-**Runner ToS guardrails (enforced by both CLI and HTTP API):**
-- **`import`** (`evalboard import` / `POST /api/import`) is the primary ToS-safe workflow for grading real consumer sessions—zero live headless loops.
-- **`mock`** is the safe default for offline and automated CI/benchmark runs.
-- **`claude`** requires `ANTHROPIC_API_KEY` (Commercial API) for automated or parallel runs. Without `ANTHROPIC_API_KEY`, `evalboard` refuses to launch `claude` unless `--allow-cli-runner` is explicitly passed with `--concurrency 1`.
-- **`agy`** is restricted to personal, single-user sequential runs (`--concurrency 1`, requiring `--allow-cli-runner` to override).
+Each run uses a temporary working directory. This isolates fixture files but does not restrict all filesystem or network access. Only run trusted suites. Even the mock runner executes local commands specified by `tests_pass`.
+
+The dashboard offers only the mock runner. The CLI and HTTP API also expose live adapters. Check your provider's terms and billing settings before automating a session.
+
+- `claude` requires `ANTHROPIC_API_KEY` for parallel runs. Without a key, a sequential run requires explicit `--allow-cli-runner`.
+- `agy` defaults to sequential use. Parallel launches require explicit `--allow-cli-runner`.
+
+## Development and tests
+
+For live frontend changes, run `go run ./cmd/evalboard serve --demo --db data/demo.db` in one terminal and `npm run dev --prefix web` in another after installing frontend dependencies. Vite proxies `/api` to the Go server on port 8080. Rebuild the frontend before compiling a standalone binary.
+
+```sh
+gofmt -l .
+go vet ./...
+go test -race -count=1 ./...
+
+cd web
+npm ci
+npm run build
+npx playwright install --only-shell chromium
+npm test
+```
+
+Playwright starts a separate Go server on port 18691 with an in-memory database and a synthetic home directory. The tests exercise the embedded dashboard, JSONL import, SSE, keyboard triage, tags, and a mobile viewport.
 
 ## Suite format
 
@@ -142,5 +182,6 @@ internal/store      SQLite persistence (runs, cases, spans, verdicts, findings, 
 internal/demo       idempotent multi-model demo seed data
 internal/server     stdlib net/http JSON API and SSE live streaming hub
 internal/trace      Output, Span, Usage, and trace Health types
-benchmarks/         example suites (`rule-follow.yaml`, `code-fix.yaml`, `code-review.yaml`) and fixtures
+web/                React and TypeScript dashboard, embedded assets and Playwright tests
+benchmarks/         YAML suites and sandbox fixtures
 ```

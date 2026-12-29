@@ -240,7 +240,13 @@ func inferSessionID(path string) string {
 	base := filepath.Base(path)
 	if base == "transcript.jsonl" {
 		// brain/<conversation-id>/.system_generated/logs/transcript.jsonl
-		return filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(path))))
+		if abs, err := filepath.Abs(path); err == nil {
+			logs := filepath.Dir(abs)
+			if filepath.Base(logs) == "logs" && filepath.Base(filepath.Dir(logs)) == ".system_generated" {
+				return filepath.Base(filepath.Dir(filepath.Dir(logs)))
+			}
+		}
+		return ""
 	}
 	return strings.TrimSuffix(base, ".jsonl")
 }

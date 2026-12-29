@@ -168,6 +168,7 @@ type RunFilter struct {
 
 // RunSummary is the top-level metadata for a stored run.
 type RunSummary struct {
+	Ungraded    bool          `json:"ungraded,omitempty"`
 	ID          int64         `json:"id"`
 	SuiteName   string        `json:"suite_name"`
 	SuitePath   string        `json:"suite_path"`
@@ -243,6 +244,7 @@ type BenchmarkScore struct {
 // StandingsRow represents one `(runner, model, effort)` variant on the Level 1
 // Standings leaderboard.
 type StandingsRow struct {
+	LatestRunID   int64                     `json:"latest_run_id"`
 	Runner        string                    `json:"runner"`
 	Model         string                    `json:"model"`
 	Effort        string                    `json:"effort"`
@@ -259,6 +261,7 @@ type StandingsRow struct {
 // BenchmarkVariantRow represents one variant inside the Level 2 per-benchmark
 // breakdown table.
 type BenchmarkVariantRow struct {
+	LatestRunID   int64           `json:"latest_run_id"`
 	Runner        string          `json:"runner"`
 	Model         string          `json:"model"`
 	Effort        string          `json:"effort"`
@@ -561,6 +564,16 @@ func (s *Store) CountRunsBySource(ctx context.Context, source string) (int, erro
 	return n, err
 }
 
+// A transcript can have no applicable checks (for instance, tests_pass needs
+// a sandbox). Keep it available in history without awarding a perfect score.
+const runColumns = `id, suite_name, suite_path, runner, model, effort, concurrency,
+	source, repo, commit_sha, started_at, duration_ns, passed, failed, errored, total,
+	input_tokens, output_tokens, cost_usd,
+	source = 'import' AND NOT EXISTS (
+		SELECT 1 FROM case_results c WHERE c.run_id = runs.id AND
+		(c.ground_truth_count > 0 OR EXISTS (SELECT 1 FROM verdicts v WHERE v.case_result_id = c.id))
+	)`
+
 // ListRuns returns the most recent runs, newest first.
 func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 	return s.ListRunsFiltered(ctx, RunFilter{Limit: limit})
@@ -598,11 +611,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, f RunFilter) ([]RunSummary
 	}
 
 	query := `
-		SELECT id, suite_name, suite_path, runner, model, effort, concurrency,
-		       source, repo, commit_sha, started_at, duration_ns,
-		       passed, failed, errored, total,
-		       input_tokens, output_tokens, cost_usd
-		FROM runs`
+		SELECT ` + runColumns + ` FROM runs`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -630,11 +639,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, f RunFilter) ([]RunSummary
 // failure tags, and aggregated review metrics.
 func (s *Store) GetRun(ctx context.Context, id int64) (RunDetail, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, suite_name, suite_path, runner, model, effort, concurrency,
-		       source, repo, commit_sha, started_at, duration_ns,
-		       passed, failed, errored, total,
-		       input_tokens, output_tokens, cost_usd
-		FROM runs
+		SELECT `+runColumns+` FROM runs
 		WHERE id = ?`, id)
 	summary, err := scanRunSummary(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -870,6 +875,7 @@ type variantKey struct {
 }
 
 type benchAccum struct {
+	latestRunID int64
 	runs        int
 	cases       int
 	passed      int
@@ -922,6 +928,9 @@ func (s *Store) Standings(ctx context.Context, f RunFilter) ([]StandingsRow, err
 	// Map variant -> suite -> accumulator.
 	byVariant := map[variantKey]map[string]*benchAccum{}
 	for _, r := range runs {
+		if r.Ungraded {
+			continue
+		}
 		k := variantKey{runner: r.Runner, model: r.Model, effort: r.Effort}
 		if byVariant[k] == nil {
 			byVariant[k] = map[string]*benchAccum{}
@@ -931,6 +940,7 @@ func (s *Store) Standings(ctx context.Context, f RunFilter) ([]StandingsRow, err
 			acc = &benchAccum{}
 			byVariant[k][r.SuiteName] = acc
 		}
+		acc.latestRunID = max(acc.latestRunID, r.ID)
 		acc.runs++
 		acc.cases += r.Total
 		acc.passed += r.Passed
@@ -965,6 +975,7 @@ func (s *Store) Standings(ctx context.Context, f RunFilter) ([]StandingsRow, err
 		for suiteName, acc := range suites {
 			bs := acc.toScore(suiteName)
 			row.Benchmarks[suiteName] = bs
+			row.LatestRunID = max(row.LatestRunID, acc.latestRunID)
 			row.RunCount += acc.runs
 			row.CaseCount += acc.cases
 			row.TotalTokens += acc.totalTokens
@@ -1021,6 +1032,7 @@ func (s *Store) BenchmarkView(ctx context.Context, suiteName string, limit int) 
 			continue
 		}
 		variants = append(variants, BenchmarkVariantRow{
+			LatestRunID:   st.LatestRunID,
 			Runner:        st.Runner,
 			Model:         st.Model,
 			Effort:        st.Effort,
@@ -1287,7 +1299,7 @@ func scanRunSummary(sc rowScanner) (RunSummary, error) {
 		&r.ID, &r.SuiteName, &r.SuitePath, &r.Runner, &r.Model, &r.Effort, &r.Concurrency,
 		&r.Source, &r.Repo, &r.CommitSHA, &started, &durNs,
 		&r.Passed, &r.Failed, &r.Errored, &r.Total,
-		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CostUSD,
+		&r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CostUSD, &r.Ungraded,
 	); err != nil {
 		return RunSummary{}, err
 	}

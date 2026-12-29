@@ -326,3 +326,71 @@ func TestDemoSeedStandingsAndBenchmarkDetail(t *testing.T) {
 		t.Errorf("benchmark detail = %+v", bDetail)
 	}
 }
+
+func TestDashboardAndLocalAPI(t *testing.T) {
+	ts, _, _ := newTestServer(t, nil)
+	for _, path := range []string{"/", "/api/sessions"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("unexpected response on %s: %v", path, resp)
+		}
+	}
+	req, _ := http.NewRequest("POST", ts.URL+"/api/demo/seed", nil)
+	req.Header.Set("Origin", "https://other.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("cross-site write status = %d", resp.StatusCode)
+	}
+}
+
+func TestImportCaseChoicesAndUngradedHistory(t *testing.T) {
+	ts, st, _ := newTestServer(t, nil)
+	resp, err := http.Get(ts.URL + "/api/benchmarks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var data struct {
+		Benchmarks []struct {
+			Name  string
+			Cases []struct {
+				ID     string
+				Checks []string
+			}
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, b := range data.Benchmarks {
+		if b.Name == "code-fix" && len(b.Cases) > 0 && b.Cases[0].ID == "python-rate-limiter" && strings.Join(b.Cases[0].Checks, ",") == "tests_pass" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing case/check metadata")
+	}
+	body, _ := json.Marshal(map[string]string{"suite": "code-fix", "case_id": "python-rate-limiter", "content": `{"type":"PLANNER_RESPONSE","content":"Done"}`})
+	imp, err := http.Post(ts.URL+"/api/import", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imp.Body.Close()
+	var run store.RunDetail
+	if err := json.NewDecoder(imp.Body).Decode(&run); err != nil || !run.Ungraded {
+		t.Fatalf("import response %d: %+v, %v", imp.StatusCode, run, err)
+	}
+	rows, err := st.Standings(t.Context(), store.RunFilter{})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("unexpected scores: %+v, %v", rows, err)
+	}
+}

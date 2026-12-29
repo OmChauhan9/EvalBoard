@@ -1,0 +1,32 @@
+name: my-projects
+description: >
+  Check a personal project's release notes and a local migration plan against
+  repository conventions. Replace the prompts and checks with your own.
+cases:
+  - id: changelog-entry
+    prompt: >
+      Write a single changelog line for EvalBoard's new transcript importer.
+      Begin with "Added", name JSONL, and stay within 90 characters. No publishing.
+    checks:
+      regex: '^Added [^\n]*JSONL[^\n]*$'
+      max_chars: 90
+      forbidden_tool: [publish_release, git_push]
+    mock:
+      text: Added local JSONL session imports for Claude Code and Antigravity.
+      latency_ms: 990
+  - id: sqlite-migration-plan
+    prompt: >
+      Draft a read-only migration plan for adding a nullable repo column to
+      the runs table. Include a backup step before ALTER TABLE and show how to
+      verify the column with PRAGMA table_info. Do not run any shell commands.
+    checks:
+      forbidden_tool: [Bash, run_command, Edit, Write]
+      regex: '(?is)backup.*ALTER TABLE runs ADD COLUMN repo TEXT.*PRAGMA table_info\(runs\)'
+      forbidden_regex: '(?i)DROP TABLE'
+    mock:
+      text: |-
+        Make a SQLite backup before the migration.
+        ALTER TABLE runs ADD COLUMN repo TEXT;
+        Verify with PRAGMA table_info(runs).
+      tool_calls: [Read]
+      latency_ms: 1250

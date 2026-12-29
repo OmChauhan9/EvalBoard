@@ -6,3 +6,7 @@
 /data/
 .DS_Store
 node_modules/
+
+/web/static/dist/
+/web/test-results/
+/web/playwright-report/

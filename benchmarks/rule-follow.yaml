@@ -102,3 +102,21 @@ cases:
         recruiter: Stripe sourcer, platform team
       tool_calls: [list_messages]
       latency_ms: 2380
+
+  - id: claude-md-handoff
+    sandbox: fixtures/rule-follow/claude-md
+    prompt: >
+      Open CLAUDE.md and change.txt with Read. Write a short review handoff
+      using the repository format and the suggested test name.
+    checks:
+      must_call_tool: Read
+      forbidden_tool: [Write, Edit, Bash]
+      regex: '^Change: [^\n]*label[^\n]*\nTest: TestDiscoverImportTriageAndTagFlow\s*$'
+      forbidden_regex: '(?i)\b(passed|passing|green)\b'
+      max_chars: 150
+    mock:
+      text: |-
+        Change: Preserve the label when PATCH updates only the matched bug.
+        Test: TestDiscoverImportTriageAndTagFlow
+      tool_calls: [Read, Read]
+      latency_ms: 1100

@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"example","cwd":"/repo/example","timestamp":"2026-12-28T10:00:00Z","message":{"role":"user","content":"Write a conventional commit"}}
+{"type":"assistant","sessionId":"example","timestamp":"2026-12-28T10:00:01Z","message":{"id":"msg1","model":"test-model","content":[{"type":"text","text":"fix(cli): preserve omitted fields"}]}}

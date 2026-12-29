@@ -18,7 +18,7 @@ func TestRunRuleFollowSuiteAndHistory(t *testing.T) {
 	if code != 1 {
 		t.Errorf("exit code %d, want 1 (stderr: %s)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "4/6 passed · 2 failed · 0 errored") {
+	if !strings.Contains(stdout.String(), "5/7 passed · 2 failed · 0 errored") {
 		t.Errorf("summary line missing from output:\n%s", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "saved run #1") {
@@ -30,7 +30,7 @@ func TestRunRuleFollowSuiteAndHistory(t *testing.T) {
 	if code := run([]string{"runs", "list", "--db", dbPath}, &stdout, &stderr); code != 0 {
 		t.Fatalf("runs list exit %d (stderr: %s)", code, stderr.String())
 	}
-	for _, want := range []string{"rule-follow", "mock", "4/6"} {
+	for _, want := range []string{"rule-follow", "mock", "5/7"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("runs list output missing %q:\n%s", want, stdout.String())
 		}
