@@ -4,6 +4,7 @@ package bench
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -21,18 +22,23 @@ type Suite struct {
 // Case is one prompt and the checks its output must pass. Checks keep the
 // order they appear in the file.
 type Case struct {
-	ID     string
-	Prompt string
-	Checks []check.Check
-	Mock   *MockResponse
+	ID         string
+	Prompt     string
+	SandboxDir string
+	Checks     []check.Check
+	Mock       *MockResponse
 }
 
 // MockResponse scripts what the mock runner returns for a case. Real runners
 // ignore it.
 type MockResponse struct {
-	Text      string   `yaml:"text"`
-	ToolCalls []string `yaml:"tool_calls"`
-	LatencyMs int      `yaml:"latency_ms"`
+	Text         string            `yaml:"text"`
+	ToolCalls    []string          `yaml:"tool_calls"`
+	LatencyMs    int               `yaml:"latency_ms"`
+	Files        map[string]string `yaml:"files"`
+	InputTokens  int               `yaml:"input_tokens"`
+	OutputTokens int               `yaml:"output_tokens"`
+	CostUSD      float64           `yaml:"cost_usd"`
 }
 
 type suiteFile struct {
@@ -42,16 +48,17 @@ type suiteFile struct {
 }
 
 type caseFile struct {
-	ID     string    `yaml:"id"`
-	Prompt string    `yaml:"prompt"`
-	Checks yaml.Node `yaml:"checks"`
-	Mock   yaml.Node `yaml:"mock"`
+	ID      string    `yaml:"id"`
+	Prompt  string    `yaml:"prompt"`
+	Sandbox string    `yaml:"sandbox"`
+	Checks  yaml.Node `yaml:"checks"`
+	Mock    yaml.Node `yaml:"mock"`
 }
 
 var (
 	suiteKeys = []string{"name", "description", "cases"}
-	caseKeys  = []string{"id", "prompt", "checks", "mock"}
-	mockKeys  = []string{"text", "tool_calls", "latency_ms"}
+	caseKeys  = []string{"id", "prompt", "sandbox", "checks", "mock"}
+	mockKeys  = []string{"text", "tool_calls", "latency_ms", "files", "input_tokens", "output_tokens", "cost_usd"}
 )
 
 // Load reads and validates the suite at path. Every error names the file and
@@ -81,10 +88,11 @@ func Load(path string) (Suite, error) {
 		return Suite{}, errorAt(path, root, "", "suite has no cases")
 	}
 
+	suiteDir := filepath.Dir(path)
 	suite := Suite{Name: f.Name, Description: f.Description}
 	firstSeen := map[string]int{}
 	for i := range f.Cases {
-		c, err := parseCase(path, &f.Cases[i], i)
+		c, err := parseCase(path, suiteDir, &f.Cases[i], i)
 		if err != nil {
 			return Suite{}, err
 		}
@@ -97,10 +105,10 @@ func Load(path string) (Suite, error) {
 	return suite, nil
 }
 
-func parseCase(path string, n *yaml.Node, index int) (Case, error) {
+func parseCase(path, suiteDir string, n *yaml.Node, index int) (Case, error) {
 	var f caseFile
 	if err := n.Decode(&f); err != nil {
-		return Case{}, errorAt(path, n, caseLabel("", index), "%w", err)
+		return Case{}, errorAt(path, n, caseLabel(f.ID, index), "%w", err)
 	}
 	label := caseLabel(f.ID, index)
 	if err := strictKeys(path, n, label, caseKeys); err != nil {
@@ -114,6 +122,13 @@ func parseCase(path string, n *yaml.Node, index int) (Case, error) {
 	}
 
 	c := Case{ID: f.ID, Prompt: f.Prompt}
+	if f.Sandbox != "" {
+		resolved, err := resolveSandbox(suiteDir, f.Sandbox)
+		if err != nil {
+			return Case{}, errorAt(path, n, label, "sandbox: %w", err)
+		}
+		c.SandboxDir = resolved
+	}
 	if !isAbsent(&f.Checks) {
 		checks, err := parseChecks(path, &f.Checks, label)
 		if err != nil {
@@ -129,6 +144,21 @@ func parseCase(path string, n *yaml.Node, index int) (Case, error) {
 		c.Mock = mock
 	}
 	return c, nil
+}
+
+func resolveSandbox(suiteDir, raw string) (string, error) {
+	if !filepath.IsLocal(raw) {
+		return "", fmt.Errorf("path %q must be a local relative path under the suite directory", raw)
+	}
+	resolved := filepath.Join(suiteDir, raw)
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", raw)
+	}
+	return resolved, nil
 }
 
 func parseChecks(path string, n *yaml.Node, label string) ([]check.Check, error) {
@@ -162,6 +192,17 @@ func parseMock(path string, n *yaml.Node, label string) (*MockResponse, error) {
 	}
 	if m.LatencyMs < 0 {
 		return nil, errorAt(path, n, label, "mock latency_ms must not be negative")
+	}
+	if m.InputTokens < 0 || m.OutputTokens < 0 {
+		return nil, errorAt(path, n, label, "mock tokens must not be negative")
+	}
+	if m.CostUSD < 0 {
+		return nil, errorAt(path, n, label, "mock cost_usd must not be negative")
+	}
+	for rel := range m.Files {
+		if rel == "" || !filepath.IsLocal(rel) {
+			return nil, errorAt(path, n, label, "mock file path %q must be a local relative path", rel)
+		}
 	}
 	return &m, nil
 }

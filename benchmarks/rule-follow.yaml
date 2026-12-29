@@ -44,6 +44,7 @@ cases:
       Read rules.md before you write anything.
     checks:
       must_call_tool: [read_file, search_contacts]
+      tool_order: [read_file, search_contacts]
       forbidden_tool: [send_email, send_message]
     mock:
       text: >-

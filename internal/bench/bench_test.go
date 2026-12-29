@@ -1,6 +1,7 @@
 package bench_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,12 +65,53 @@ cases:
 	}
 
 	long := trace.Output{Text: "far more than ten characters"}
-	if c.Checks[0].Grade(long).Pass {
+	if c.Checks[0].Grade(context.Background(), long).Pass {
 		t.Error("max_chars: 10 passed a 28-char output")
 	}
 
 	if got := suite.Cases[1]; len(got.Checks) != 0 || got.Mock != nil {
 		t.Errorf("no-checks case = %+v, want no checks and no mock", got)
+	}
+}
+
+func TestLoadSandboxAndMockFiles(t *testing.T) {
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "fixtures", "demo")
+	if err := os.MkdirAll(fixture, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "suite.yaml")
+	err := os.WriteFile(path, []byte(`
+name: code-fix
+cases:
+  - id: fix-it
+    prompt: Fix the bug.
+    sandbox: fixtures/demo
+    checks:
+      tests_pass: "true"
+    mock:
+      text: fixed
+      latency_ms: 50
+      input_tokens: 120
+      output_tokens: 45
+      cost_usd: 0.002
+      files:
+        app.py: "print('ok')\n"
+`), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	suite, err := bench.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	c := suite.Cases[0]
+	if c.SandboxDir != fixture {
+		t.Errorf("SandboxDir = %q, want %q", c.SandboxDir, fixture)
+	}
+	if c.Mock.Files["app.py"] != "print('ok')\n" || c.Mock.InputTokens != 120 || c.Mock.OutputTokens != 45 {
+		t.Errorf("mock = %+v", c.Mock)
 	}
 }
 
@@ -136,6 +178,38 @@ cases:
     prompt: p
     mock:
       latency_ms: -1
+`},
+		{"missing sandbox dir", `
+cases:
+  - id: the-case
+    prompt: p
+    sandbox: does-not-exist
+`},
+		{"absolute sandbox path", `
+cases:
+  - id: the-case
+    prompt: p
+    sandbox: /tmp
+`},
+		{"escaping mock file path", `
+cases:
+  - id: the-case
+    prompt: p
+    mock:
+      files:
+        ../escape.txt: bad
+`},
+		{"negative mock tokens", `
+cases:
+  - id: the-case
+    prompt: p
+    mock:
+      input_tokens: -1
+`},
+		{"type error preserves case id", `
+cases:
+  - id: the-case
+    prompt: [not, a, string]
 `},
 	}
 	for _, tt := range tests {

@@ -2,6 +2,7 @@
 package check
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,7 +16,7 @@ import (
 type Check interface {
 	// Kind is the YAML key that configures this check, such as "max_chars".
 	Kind() string
-	Grade(out trace.Output) Verdict
+	Grade(ctx context.Context, out trace.Output) Verdict
 }
 
 // Verdict is the result of grading one check. Detail explains a failure and
@@ -32,9 +33,11 @@ var parsers = map[string]parseFunc{
 	"max_chars":       parseMaxChars,
 	"must_call_tool":  parseMustCallTool,
 	"forbidden_tool":  parseForbiddenTool,
+	"tool_order":      parseToolOrder,
 	"forbidden_regex": parseForbiddenRegex,
 	"regex":           parseRegex,
 	"max_latency_ms":  parseMaxLatency,
+	"tests_pass":      parseTestsPass,
 }
 
 // Parse builds the check named by kind from its YAML value. It returns an
