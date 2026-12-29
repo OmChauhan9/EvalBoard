@@ -173,3 +173,14 @@ func TestGradeChecksSkipsTestsPassWithoutSandbox(t *testing.T) {
 		t.Errorf("verdicts = %+v, want only passing max_chars", verdicts)
 	}
 }
+
+func TestShallowTranscriptPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("transcript.jsonl", []byte(`{"type":"PLANNER_RESPONSE","content":"hi"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := importer.ParseFile("transcript.jsonl")
+	if err != nil || session.SessionID != "" {
+		t.Fatalf("unexpected inferred ID %q, %v", session.SessionID, err)
+	}
+}

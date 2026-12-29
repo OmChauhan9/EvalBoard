@@ -489,7 +489,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		errCh <- httpSrv.Serve(ln)
 	}()
 
-	fmt.Fprintf(stdout, "evalboard API listening on http://%s (db=%s, benchmarks=%s)\n", ln.Addr().String(), *dbPath, *benchDir)
+	fmt.Fprintf(stdout, "evalboard listening on http://%s (db=%s, benchmarks=%s)\n", ln.Addr().String(), *dbPath, *benchDir)
 
 	select {
 	case <-ctx.Done():
