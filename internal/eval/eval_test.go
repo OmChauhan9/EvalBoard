@@ -191,3 +191,40 @@ func TestKeepSandboxOnlyOnFailure(t *testing.T) {
 		t.Errorf("kept sandbox path missing: %v", err)
 	}
 }
+
+func TestRunEmitsSerializedProgressEvents(t *testing.T) {
+	suite, err := bench.Load("../../benchmarks/code-review.yaml")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	mock, _ := runner.Lookup("mock")
+
+	var events []eval.Event
+	results := eval.Run(context.Background(), suite, mock, eval.Options{
+		Concurrency: 3,
+		OnEvent: func(ev eval.Event) {
+			events = append(events, ev)
+		},
+	})
+	if len(results) != 4 {
+		t.Fatalf("got %d results, want 4", len(results))
+	}
+	if len(results[0].Findings) != 3 || results[0].GroundTruthCount != 3 {
+		t.Errorf("code-review case 0 findings=%d gt=%d, want 3/3", len(results[0].Findings), results[0].GroundTruthCount)
+	}
+	if len(events) != 1+4*2+1 {
+		t.Fatalf("got %d events, want 10", len(events))
+	}
+	if events[0].Type != eval.EventRunStarted || events[len(events)-1].Type != eval.EventRunCompleted {
+		t.Errorf("bookend events = %s .. %s", events[0].Type, events[len(events)-1].Type)
+	}
+	lastCompleted := 0
+	for _, ev := range events {
+		if ev.Type == eval.EventCaseCompleted {
+			if ev.Completed != lastCompleted+1 {
+				t.Errorf("Completed not monotonic: got %d after %d", ev.Completed, lastCompleted)
+			}
+			lastCompleted = ev.Completed
+		}
+	}
+}
