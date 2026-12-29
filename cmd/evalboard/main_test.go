@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -162,8 +163,51 @@ func TestRunnerGuardrails(t *testing.T) {
 	}
 }
 
+func TestSeedAndImportCommands(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "evalboard.db")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"seed", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("seed exit %d (stderr: %s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "seeded") {
+		t.Errorf("seed output = %q", stdout.String())
+	}
+
+	// Idempotent second seed.
+	stdout.Reset()
+	if code := run([]string{"seed", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("second seed exit %d", code)
+	}
+	if !strings.Contains(stdout.String(), "skipped") {
+		t.Errorf("second seed output = %q", stdout.String())
+	}
+
+	// Import a local transcript graded against code-review.yaml.
+	txPath := filepath.Join(t.TempDir(), "session.jsonl")
+	tx := strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-28T10:00:00Z","content":"Review PR"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-28T10:00:02Z","model":"gemini-4-neon-high","input_tokens":500,"output_tokens":90,"content":"{\"findings\":[{\"title\":\"SQLi\",\"file_path\":\"h.go\",\"line\":3}]}"}`,
+	}, "\n")
+	if err := os.WriteFile(txPath, []byte(tx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code := run([]string{"import", txPath, "--suite", "../../benchmarks/code-review.yaml", "--case", "pr-go-sql-handler", "--db", dbPath}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("import exit %d (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+	}
+	for _, want := range []string{"imported run #", "agy-transcript", "extracted 1 review findings"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("import output missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 func TestHelpExitsZero(t *testing.T) {
-	for _, args := range [][]string{{"-h"}, {"run", "--help"}, {"runs", "--help"}} {
+	for _, args := range [][]string{{"-h"}, {"run", "--help"}, {"runs", "--help"}, {"import", "--help"}, {"serve", "--help"}, {"seed", "--help"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(args, &stdout, &stderr); code != 0 {
 			t.Errorf("run(%q) exit code %d, want 0", args, code)

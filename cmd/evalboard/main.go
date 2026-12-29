@@ -1,5 +1,5 @@
-// Command evalboard runs benchmark suites against AI agents and grades the
-// results.
+// Command evalboard runs benchmark suites against AI agents, imports local
+// agent transcripts, grades results, and serves the local HTTP/SSE API.
 package main
 
 import (
@@ -8,8 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,8 +20,12 @@ import (
 	"time"
 
 	"github.com/OmChauhan9/evalboard/internal/bench"
+	"github.com/OmChauhan9/evalboard/internal/demo"
 	"github.com/OmChauhan9/evalboard/internal/eval"
+	"github.com/OmChauhan9/evalboard/internal/importer"
+	"github.com/OmChauhan9/evalboard/internal/review"
 	"github.com/OmChauhan9/evalboard/internal/runner"
+	"github.com/OmChauhan9/evalboard/internal/server"
 	"github.com/OmChauhan9/evalboard/internal/store"
 	"github.com/OmChauhan9/evalboard/internal/trace"
 )
@@ -29,12 +36,18 @@ const usage = `usage:
   evalboard run <suite.yaml> [--runner mock|claude|agy] [--model NAME] [--effort LEVEL]
                              [--concurrency N] [--timeout DURATION] [--db PATH]
                              [--keep-sandbox] [--allow-cli-runner]
+  evalboard import <transcript.jsonl> [--benchmark NAME] [--case ID] [--suite PATH]
+                                      [--model NAME] [--effort LEVEL]
+                                      [--repo NAME] [--commit SHA] [--db PATH]
+  evalboard serve [--addr 127.0.0.1:8080] [--db PATH] [--benchmarks DIR] [--demo]
+  evalboard seed [--db PATH]
   evalboard runs list [--db PATH] [--limit N]
   evalboard runs show <id> [--db PATH]
 
-Runs benchmark suites inside temporary sandboxes, grades each case, and stores
-results in SQLite.
-Exit status: 0 all cases passed, 1 a case failed or errored, 2 usage/load/storage error.
+Runs benchmark suites inside temporary sandboxes, imports completed local
+session transcripts, grades results, stores traces in SQLite, and serves the
+local HTTP + SSE API.
+Exit status: 0 success, 1 a case failed or errored, 2 usage/load/storage error.
 `
 
 func main() {
@@ -52,6 +65,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "run":
 		return runSuite(args[1:], stdout, stderr)
+	case "import":
+		return runImport(args[1:], stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	case "seed":
+		return runSeed(args[1:], stdout, stderr)
 	case "runs":
 		return runHistory(args[1:], stdout, stderr)
 	}
@@ -160,6 +179,7 @@ func runSuite(args []string, stdout, stderr io.Writer) int {
 			Model:       *model,
 			Effort:      *effort,
 			Concurrency: *concurrency,
+			Source:      "cli",
 			StartedAt:   started,
 			Duration:    elapsed,
 			Results:     results,
@@ -180,6 +200,310 @@ func runSuite(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func runImport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+
+	benchmark := fs.String("benchmark", "", "benchmark name to file this session under")
+	caseID := fs.String("case", "", "task/case identifier")
+	suitePath := fs.String("suite", "", "optional YAML suite path to grade deterministic checks against")
+	model := fs.String("model", "", "override detected model name")
+	effort := fs.String("effort", "", "override detected reasoning effort")
+	repo := fs.String("repo", "", "optional repository name")
+	commitSHA := fs.String("commit", "", "optional commit SHA")
+	dbPath := fs.String("db", defaultDBPath, "SQLite database path")
+
+	positional, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if len(positional) != 1 {
+		fmt.Fprintf(stderr, "evalboard: import takes exactly one transcript .jsonl file\n\n%s", usage)
+		return 2
+	}
+	if *dbPath == "" {
+		fmt.Fprintln(stderr, "evalboard: --db must not be empty")
+		return 2
+	}
+
+	parsed, err := importer.ParseFile(positional[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: import %s: %v\n", positional[0], err)
+		return 2
+	}
+
+	res := eval.CaseResult{
+		CaseID: strings.TrimSpace(*caseID),
+		Output: parsed.Output,
+	}
+	suiteName := strings.TrimSpace(*benchmark)
+	storedSuitePath := "imported"
+
+	if strings.TrimSpace(*suitePath) != "" {
+		suite, err := bench.Load(*suitePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "evalboard: %v\n", err)
+			return 2
+		}
+		storedSuitePath = *suitePath
+		if suiteName == "" {
+			suiteName = suite.Name
+		}
+		var matched *bench.Case
+		if res.CaseID != "" {
+			for i := range suite.Cases {
+				if suite.Cases[i].ID == res.CaseID {
+					matched = &suite.Cases[i]
+					break
+				}
+			}
+			if matched == nil {
+				fmt.Fprintf(stderr, "evalboard: case %q not found in suite %s\n", res.CaseID, *suitePath)
+				return 2
+			}
+		} else if len(suite.Cases) == 1 {
+			matched = &suite.Cases[0]
+		}
+		if matched != nil {
+			if res.CaseID == "" {
+				res.CaseID = matched.ID
+			}
+			res.Verdicts = importer.GradeChecks(context.Background(), parsed.Output, matched.Checks)
+			res.GroundTruthCount = len(matched.GroundTruth)
+			if len(matched.GroundTruth) > 0 {
+				res.Findings = review.ExtractFindings(parsed.Output.Text)
+			}
+		}
+	}
+	if len(res.Findings) == 0 {
+		res.Findings = review.ExtractFindings(parsed.Output.Text)
+	}
+	if suiteName == "" {
+		suiteName = "imported-sessions"
+	}
+	if res.CaseID == "" {
+		if parsed.SessionID != "" {
+			res.CaseID = parsed.SessionID
+		} else {
+			res.CaseID = strings.TrimSuffix(filepath.Base(positional[0]), filepath.Ext(positional[0]))
+		}
+	}
+
+	resolvedModel := strings.TrimSpace(*model)
+	if resolvedModel == "" {
+		resolvedModel = parsed.Model
+	}
+	resolvedEffort := strings.TrimSpace(*effort)
+	if resolvedEffort == "" {
+		resolvedEffort = parsed.Effort
+	}
+	resolvedRepo := strings.TrimSpace(*repo)
+	if resolvedRepo == "" && parsed.CWD != "" {
+		resolvedRepo = filepath.Base(parsed.CWD)
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: open store: %v\n", err)
+		return 2
+	}
+	runID, saveErr := st.SaveRun(context.Background(), store.RunInput{
+		SuiteName:   suiteName,
+		SuitePath:   storedSuitePath,
+		Runner:      parsed.Source,
+		Model:       resolvedModel,
+		Effort:      resolvedEffort,
+		Concurrency: 1,
+		Source:      "import",
+		Repo:        resolvedRepo,
+		CommitSHA:   strings.TrimSpace(*commitSHA),
+		StartedAt:   parsed.StartedAt,
+		Duration:    parsed.Output.Duration,
+		Results:     []eval.CaseResult{res},
+	})
+	closeErr := st.Close()
+	if saveErr != nil {
+		fmt.Fprintf(stderr, "evalboard: save imported run: %v\n", saveErr)
+		return 2
+	}
+	if closeErr != nil {
+		fmt.Fprintf(stderr, "evalboard: close store: %v\n", closeErr)
+		return 2
+	}
+
+	fmt.Fprintf(stdout, "imported run #%d (%s) · suite=%s case=%s runner=%s model=%s · %d spans",
+		runID, parsed.Format, suiteName, res.CaseID, parsed.Source, nonEmptyStr(resolvedModel, "-"), len(parsed.Output.Spans))
+	if parsed.Output.Usage.TotalTokens() > 0 {
+		fmt.Fprintf(stdout, " · %s", formatUsage(parsed.Output.Usage))
+	}
+	fmt.Fprintln(stdout)
+	if parsed.Health.FailedToolCalls > 0 || parsed.Health.RetryLoops > 0 {
+		fmt.Fprintf(stdout, "trace health: %d failed tool calls, %d retry loops\n",
+			parsed.Health.FailedToolCalls, parsed.Health.RetryLoops)
+	}
+	if len(res.Findings) > 0 {
+		fmt.Fprintf(stdout, "extracted %d review findings\n", len(res.Findings))
+	}
+	for _, v := range res.Verdicts {
+		mark := "PASS"
+		if !v.Pass {
+			mark = "FAIL"
+		}
+		if v.Detail != "" {
+			fmt.Fprintf(stdout, "  check %-15s %s  %s\n", v.Check, mark, v.Detail)
+		} else {
+			fmt.Fprintf(stdout, "  check %-15s %s\n", v.Check, mark)
+		}
+	}
+	if res.Status() != eval.Pass {
+		return 1
+	}
+	return 0
+}
+
+func runSeed(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+
+	dbPath := fs.String("db", defaultDBPath, "SQLite database path")
+
+	positional, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if len(positional) != 0 {
+		fmt.Fprintf(stderr, "evalboard: seed takes no positional arguments\n\n%s", usage)
+		return 2
+	}
+	if *dbPath == "" {
+		fmt.Fprintln(stderr, "evalboard: --db must not be empty")
+		return 2
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: open store: %v\n", err)
+		return 2
+	}
+	res, seedErr := demo.Seed(context.Background(), st)
+	closeErr := st.Close()
+	if seedErr != nil {
+		fmt.Fprintf(stderr, "evalboard: seed demo data: %v\n", seedErr)
+		return 2
+	}
+	if closeErr != nil {
+		fmt.Fprintf(stderr, "evalboard: close store: %v\n", closeErr)
+		return 2
+	}
+
+	if res.Skipped {
+		fmt.Fprintf(stdout, "demo runs already present in %s (skipped)\n", *dbPath)
+	} else {
+		fmt.Fprintf(stdout, "seeded %d demo runs into %s\n", res.RunsAdded, *dbPath)
+	}
+	return 0
+}
+
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {}
+
+	addr := fs.String("addr", "127.0.0.1:8080", "HTTP listen address")
+	dbPath := fs.String("db", defaultDBPath, "SQLite database path")
+	benchDir := fs.String("benchmarks", "benchmarks", "directory containing YAML benchmark suites")
+	demoMode := fs.Bool("demo", false, "seed realistic multi-model demo runs on startup if absent")
+
+	positional, err := parseInterspersed(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if len(positional) != 0 {
+		fmt.Fprintf(stderr, "evalboard: serve takes no positional arguments\n\n%s", usage)
+		return 2
+	}
+	if *dbPath == "" {
+		fmt.Fprintln(stderr, "evalboard: --db must not be empty")
+		return 2
+	}
+
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: open store: %v\n", err)
+		return 2
+	}
+	defer st.Close()
+
+	if *demoMode {
+		res, err := demo.Seed(context.Background(), st)
+		if err != nil {
+			fmt.Fprintf(stderr, "evalboard: seed demo data: %v\n", err)
+			return 2
+		}
+		if res.RunsAdded > 0 {
+			fmt.Fprintf(stdout, "seeded %d demo runs into %s\n", res.RunsAdded, *dbPath)
+		}
+	}
+
+	apiSrv := server.New(server.Config{
+		Store:          st,
+		BenchDir:       *benchDir,
+		DiscoveryRoots: importer.DefaultRoots(),
+	})
+	defer apiSrv.Close()
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: listen %s: %v\n", *addr, err)
+		return 2
+	}
+	httpSrv := &http.Server{
+		Handler:           apiSrv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- httpSrv.Serve(ln)
+	}()
+
+	fmt.Fprintf(stdout, "evalboard API listening on http://%s (db=%s, benchmarks=%s)\n", ln.Addr().String(), *dbPath, *benchDir)
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		return 0
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "evalboard: server error: %v\n", err)
+			return 2
+		}
+		return 0
+	}
 }
 
 func runHistory(args []string, stdout, stderr io.Writer) int {
@@ -252,19 +576,15 @@ func runsList(args []string, stdout, stderr io.Writer) int {
 	}
 
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tSUITE\tRUNNER\tMODEL\tPASS\tTIME\tTOKENS\tSTARTED")
+	fmt.Fprintln(tw, "ID\tSUITE\tRUNNER\tMODEL\tSOURCE\tPASS\tTIME\tTOKENS\tSTARTED")
 	for _, r := range runs {
-		model := r.Model
-		if model == "" {
-			model = "-"
-		}
 		tokens := "-"
 		if r.Usage.TotalTokens() > 0 {
 			tokens = formatUsage(r.Usage)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n",
-			r.ID, r.SuiteName, r.Runner, model, r.Passed, r.Total,
-			r.Duration.Round(time.Millisecond), tokens, r.StartedAt.Format(time.RFC3339))
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n",
+			r.ID, r.SuiteName, r.Runner, nonEmptyStr(r.Model, "-"), nonEmptyStr(r.Source, "cli"),
+			r.Passed, r.Total, r.Duration.Round(time.Millisecond), tokens, r.StartedAt.Format(time.RFC3339))
 	}
 	tw.Flush()
 	return 0
@@ -321,13 +641,15 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	model := detail.Model
-	if model == "" {
-		model = "-"
-	}
-	fmt.Fprintf(stdout, "Run #%d · %s · runner=%s model=%s", detail.ID, detail.SuiteName, detail.Runner, model)
+	fmt.Fprintf(stdout, "Run #%d · %s · runner=%s model=%s", detail.ID, detail.SuiteName, detail.Runner, nonEmptyStr(detail.Model, "-"))
 	if detail.Effort != "" {
 		fmt.Fprintf(stdout, " effort=%s", detail.Effort)
+	}
+	if detail.Source != "" && detail.Source != "cli" {
+		fmt.Fprintf(stdout, " source=%s", detail.Source)
+	}
+	if detail.Repo != "" {
+		fmt.Fprintf(stdout, " repo=%s", detail.Repo)
 	}
 	fmt.Fprintf(stdout, " concurrency=%d\n", detail.Concurrency)
 	fmt.Fprintf(stdout, "Started: %s · Duration: %s · %d/%d passed · %d failed · %d errored",
@@ -337,6 +659,10 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, " · %s", formatUsage(detail.Usage))
 	}
 	fmt.Fprintln(stdout)
+	if rm := detail.ReviewMetrics; rm != nil {
+		fmt.Fprintf(stdout, "Review: %d findings · %d valid / %d plausible / %d wrong · Recall %.1f%% · Wrong %.1f%%\n",
+			rm.Findings, rm.Valid, rm.Plausible, rm.Wrong, rm.RecallPct, rm.WrongPct)
+	}
 
 	for _, c := range detail.Cases {
 		fmt.Fprintf(stdout, "\n[%s] %s (%s", c.Status, c.CaseID, c.Duration)
@@ -346,6 +672,9 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, ")")
 		if c.ErrorMsg != "" {
 			fmt.Fprintf(stdout, "  error: %s\n", c.ErrorMsg)
+		}
+		if c.Health.FailedToolCalls > 0 || c.Health.RetryLoops > 0 {
+			fmt.Fprintf(stdout, "  health: %d failed tool calls, %d retry loops\n", c.Health.FailedToolCalls, c.Health.RetryLoops)
 		}
 		for _, v := range c.Verdicts {
 			mark := "PASS"
@@ -358,8 +687,33 @@ func runsShow(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, "  check %-15s %s\n", v.Check, mark)
 			}
 		}
+		for _, f := range c.Findings {
+			loc := f.FilePath
+			if loc != "" && f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, f.Line)
+			}
+			fmt.Fprintf(stdout, "  finding [%-10s] %s", f.Label, f.Title)
+			if loc != "" {
+				fmt.Fprintf(stdout, " (%s)", loc)
+			}
+			if f.GroundTruthID != "" {
+				fmt.Fprintf(stdout, " -> %s", f.GroundTruthID)
+			}
+			fmt.Fprintln(stdout)
+		}
+		for _, t := range c.Tags {
+			if t.Note != "" {
+				fmt.Fprintf(stdout, "  tag   [%s] %s\n", t.Tag, t.Note)
+			} else {
+				fmt.Fprintf(stdout, "  tag   [%s]\n", t.Tag)
+			}
+		}
 		for _, sp := range c.Spans {
-			fmt.Fprintf(stdout, "  span  +%s %-4s %-16s (%s)\n", sp.Start, sp.Kind, sp.Name, sp.Duration)
+			failMark := ""
+			if sp.Failed {
+				failMark = " [FAILED]"
+			}
+			fmt.Fprintf(stdout, "  span  +%s %-4s %-16s (%s)%s\n", sp.Start, sp.Kind, sp.Name, sp.Duration, failMark)
 		}
 		if c.Diff != "" {
 			fmt.Fprintln(stdout, "  diff:")
@@ -426,4 +780,11 @@ func formatUsage(u trace.Usage) string {
 		return fmt.Sprintf("%d tok ($%.4f)", u.TotalTokens(), u.CostUSD)
 	}
 	return fmt.Sprintf("%d tok", u.TotalTokens())
+}
+
+func nonEmptyStr(s, fallback string) string {
+	if s != "" {
+		return s
+	}
+	return fallback
 }
