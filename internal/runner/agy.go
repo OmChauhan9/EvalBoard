@@ -55,7 +55,7 @@ func (a *Agy) Run(ctx context.Context, bc bench.Case, workDir string) (trace.Out
 		return trace.Output{}, ctx.Err()
 	}
 
-	out, parseErr := parseAgyStream(bytes.NewReader(res.stdout), res.duration)
+	out, parseErr := ParseAgyStream(bytes.NewReader(res.stdout), res.duration)
 	if parseErr != nil {
 		var cliErr *structuredCLIError
 		if errors.As(parseErr, &cliErr) {
@@ -132,7 +132,9 @@ func (u *agyUsage) toTrace() trace.Usage {
 	}
 }
 
-func parseAgyStream(r io.Reader, wall time.Duration) (trace.Output, error) {
+// ParseAgyStream decodes NDJSON output from `agy --output-format stream-json`
+// into a trace.Output with LLM/tool spans, duration, and token usage.
+func ParseAgyStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64<<10), 4<<20)
 
@@ -197,6 +199,7 @@ func parseAgyStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 			case "tool":
 				name := u.ToolName
 				var input, output string
+				var failed bool
 				if u.ToolInfo != nil {
 					if name == "" {
 						name = u.ToolInfo.Name
@@ -204,6 +207,7 @@ func parseAgyStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 					input = compactJSON(u.ToolInfo.Parameters)
 					output = u.ToolInfo.Output
 					if u.ToolInfo.Error != nil && u.ToolInfo.Error.Message != "" {
+						failed = true
 						if output != "" {
 							output += "\n"
 						}
@@ -217,6 +221,7 @@ func parseAgyStream(r io.Reader, wall time.Duration) (trace.Output, error) {
 					Duration: dur,
 					Input:    input,
 					Output:   output,
+					Failed:   failed,
 				})
 				cursor += dur
 			}

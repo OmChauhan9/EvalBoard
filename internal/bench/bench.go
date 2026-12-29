@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/OmChauhan9/evalboard/internal/check"
+	"github.com/OmChauhan9/evalboard/internal/review"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -22,11 +23,12 @@ type Suite struct {
 // Case is one prompt and the checks its output must pass. Checks keep the
 // order they appear in the file.
 type Case struct {
-	ID         string
-	Prompt     string
-	SandboxDir string
-	Checks     []check.Check
-	Mock       *MockResponse
+	ID          string
+	Prompt      string
+	SandboxDir  string
+	GroundTruth []review.GroundTruthBug
+	Checks      []check.Check
+	Mock        *MockResponse
 }
 
 // MockResponse scripts what the mock runner returns for a case. Real runners
@@ -39,6 +41,7 @@ type MockResponse struct {
 	InputTokens  int               `yaml:"input_tokens"`
 	OutputTokens int               `yaml:"output_tokens"`
 	CostUSD      float64           `yaml:"cost_usd"`
+	Findings     []review.Finding  `yaml:"findings"`
 }
 
 type suiteFile struct {
@@ -48,17 +51,20 @@ type suiteFile struct {
 }
 
 type caseFile struct {
-	ID      string    `yaml:"id"`
-	Prompt  string    `yaml:"prompt"`
-	Sandbox string    `yaml:"sandbox"`
-	Checks  yaml.Node `yaml:"checks"`
-	Mock    yaml.Node `yaml:"mock"`
+	ID          string    `yaml:"id"`
+	Prompt      string    `yaml:"prompt"`
+	Sandbox     string    `yaml:"sandbox"`
+	GroundTruth yaml.Node `yaml:"ground_truth"`
+	Checks      yaml.Node `yaml:"checks"`
+	Mock        yaml.Node `yaml:"mock"`
 }
 
 var (
-	suiteKeys = []string{"name", "description", "cases"}
-	caseKeys  = []string{"id", "prompt", "sandbox", "checks", "mock"}
-	mockKeys  = []string{"text", "tool_calls", "latency_ms", "files", "input_tokens", "output_tokens", "cost_usd"}
+	suiteKeys       = []string{"name", "description", "cases"}
+	caseKeys        = []string{"id", "prompt", "sandbox", "ground_truth", "checks", "mock"}
+	mockKeys        = []string{"text", "tool_calls", "latency_ms", "files", "input_tokens", "output_tokens", "cost_usd", "findings"}
+	groundTruthKeys = []string{"id", "title", "severity", "description"}
+	findingKeys     = []string{"title", "detail", "file_path", "line", "label", "ground_truth_id"}
 )
 
 // Load reads and validates the suite at path. Every error names the file and
@@ -129,6 +135,13 @@ func parseCase(path, suiteDir string, n *yaml.Node, index int) (Case, error) {
 		}
 		c.SandboxDir = resolved
 	}
+	if !isAbsent(&f.GroundTruth) {
+		gt, err := parseGroundTruth(path, &f.GroundTruth, label)
+		if err != nil {
+			return Case{}, err
+		}
+		c.GroundTruth = gt
+	}
 	if !isAbsent(&f.Checks) {
 		checks, err := parseChecks(path, &f.Checks, label)
 		if err != nil {
@@ -144,6 +157,35 @@ func parseCase(path, suiteDir string, n *yaml.Node, index int) (Case, error) {
 		c.Mock = mock
 	}
 	return c, nil
+}
+
+func parseGroundTruth(path string, n *yaml.Node, label string) ([]review.GroundTruthBug, error) {
+	if n.Kind != yaml.SequenceNode {
+		return nil, errorAt(path, n, label, "ground_truth must be a list of bugs")
+	}
+	seen := map[string]bool{}
+	bugs := make([]review.GroundTruthBug, 0, len(n.Content))
+	for _, item := range n.Content {
+		if err := strictKeys(path, item, label, groundTruthKeys); err != nil {
+			return nil, err
+		}
+		var bug review.GroundTruthBug
+		if err := item.Decode(&bug); err != nil {
+			return nil, errorAt(path, item, label, "ground_truth: %w", err)
+		}
+		if strings.TrimSpace(bug.ID) == "" {
+			return nil, errorAt(path, item, label, "ground_truth bug missing id")
+		}
+		if strings.TrimSpace(bug.Title) == "" {
+			return nil, errorAt(path, item, label, "ground_truth bug %q missing title", bug.ID)
+		}
+		if seen[bug.ID] {
+			return nil, errorAt(path, item, label, "duplicate ground_truth bug id %q", bug.ID)
+		}
+		seen[bug.ID] = true
+		bugs = append(bugs, bug)
+	}
+	return bugs, nil
 }
 
 func resolveSandbox(suiteDir, raw string) (string, error) {
@@ -186,6 +228,19 @@ func parseMock(path string, n *yaml.Node, label string) (*MockResponse, error) {
 	if err := strictKeys(path, n, label, mockKeys); err != nil {
 		return nil, err
 	}
+	for i := 0; i < len(n.Content); i += 2 {
+		if n.Content[i].Value == "findings" {
+			seq := n.Content[i+1]
+			if seq.Kind != yaml.SequenceNode {
+				return nil, errorAt(path, seq, label, "mock findings must be a list")
+			}
+			for _, item := range seq.Content {
+				if err := strictKeys(path, item, label, findingKeys); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	var m MockResponse
 	if err := n.Decode(&m); err != nil {
 		return nil, errorAt(path, n, label, "mock: %w", err)
@@ -203,6 +258,16 @@ func parseMock(path string, n *yaml.Node, label string) (*MockResponse, error) {
 		if rel == "" || !filepath.IsLocal(rel) {
 			return nil, errorAt(path, n, label, "mock file path %q must be a local relative path", rel)
 		}
+	}
+	for i := range m.Findings {
+		if strings.TrimSpace(m.Findings[i].Title) == "" {
+			return nil, errorAt(path, n, label, "mock finding #%d missing title", i+1)
+		}
+		lbl, err := review.ParseLabel(string(m.Findings[i].Label))
+		if err != nil {
+			return nil, errorAt(path, n, label, "mock finding #%d: %w", i+1, err)
+		}
+		m.Findings[i].Label = lbl
 	}
 	return &m, nil
 }

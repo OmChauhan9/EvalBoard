@@ -211,6 +211,26 @@ cases:
   - id: the-case
     prompt: [not, a, string]
 `},
+		{"duplicate ground_truth id", `
+cases:
+  - id: the-case
+    prompt: p
+    ground_truth:
+      - id: b1
+        title: bug one
+      - id: b1
+        title: bug two
+`},
+		{"invalid mock finding label", `
+cases:
+  - id: the-case
+    prompt: p
+    mock:
+      text: ok
+      findings:
+        - title: issue
+          label: bogus
+`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -247,6 +267,19 @@ func TestLoadRejectsSuiteLevelProblems(t *testing.T) {
 				t.Errorf("error %q does not name the file", err)
 			}
 		})
+	}
+}
+
+func TestLoadCodeReviewSuite(t *testing.T) {
+	suite, err := bench.Load("../../benchmarks/code-review.yaml")
+	if err != nil {
+		t.Fatalf("Load code-review.yaml: %v", err)
+	}
+	if suite.Name != "code-review" || len(suite.Cases) != 4 {
+		t.Fatalf("suite = %q (%d cases), want code-review with 4 cases", suite.Name, len(suite.Cases))
+	}
+	if len(suite.Cases[0].GroundTruth) != 3 || len(suite.Cases[0].Mock.Findings) != 3 {
+		t.Errorf("case 0 ground_truth=%d findings=%d, want 3/3", len(suite.Cases[0].GroundTruth), len(suite.Cases[0].Mock.Findings))
 	}
 }
 

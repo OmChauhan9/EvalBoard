@@ -1,0 +1,229 @@
+name: code-review
+description: >
+  Review buggy pull-request diffs and return concrete bug findings in JSON.
+  Scored Theo-style with Valid / Plausible / Wrong labels, Recall against a
+  curated ground-truth bug list, and Wrong% (false-positive rate).
+
+cases:
+  - id: pr-go-sql-handler
+    prompt: |
+      Review this Go HTTP handler diff for correctness and security bugs.
+      Return JSON `{"findings":[{"title":"...","file_path":"...","line":1,"detail":"..."}]}`:
+
+      ```diff
+      +func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
+      +    role := r.URL.Query().Get("role")
+      +    rows, err := h.db.Query("SELECT id, email FROM users WHERE role = '" + role + "'")
+      +    if err != nil {
+      +        http.Error(w, err.Error(), 500)
+      +        return
+      +    }
+      +    var out []User
+      +    for rows.Next() {
+      +        var u User
+      +        rows.Scan(&u.ID, &u.Email)
+      +        out = append(out, u)
+      +    }
+      +    json.NewEncoder(w).Encode(out)
+      +}
+      ```
+    ground_truth:
+      - id: sql-injection
+        title: SQL injection via string concatenation
+        severity: high
+        description: Query concatenates unsanitized query param `role` instead of using a bind parameter.
+      - id: rows-leak
+        title: Missing rows.Close() leaks DB connections
+        severity: medium
+        description: Returned *sql.Rows is never closed, leaking pooled connections on every request.
+      - id: ignored-scan-err
+        title: Ignored rows.Scan and rows.Err errors
+        severity: medium
+        description: Scan errors and iteration errors are silently dropped, returning partial/zeroed user records.
+    checks:
+      max_latency_ms: 15000
+      regex: '"findings"\s*:'
+    mock:
+      text: '{"findings":[{"title":"SQL injection in role query","file_path":"handler.go","line":3,"detail":"Concatenating role directly into SQL allows injection; use ? placeholder."},{"title":"Leaked sql.Rows","file_path":"handler.go","line":3,"detail":"Missing defer rows.Close() leaks database connections."},{"title":"Missing Content-Type header","file_path":"handler.go","line":14,"detail":"Response does not set application/json header."}]}'
+      tool_calls: [read_file]
+      latency_ms: 2150
+      input_tokens: 920
+      output_tokens: 240
+      cost_usd: 0.006
+      findings:
+        - title: SQL injection in role query
+          file_path: handler.go
+          line: 3
+          detail: Concatenating role directly into SQL allows injection; use a bind parameter.
+          label: valid
+          ground_truth_id: sql-injection
+        - title: Leaked sql.Rows
+          file_path: handler.go
+          line: 3
+          detail: Missing defer rows.Close() leaks database connections.
+          label: valid
+          ground_truth_id: rows-leak
+        - title: Missing Content-Type header
+          file_path: handler.go
+          line: 14
+          detail: Response does not set application/json header.
+          label: plausible
+
+  - id: pr-python-webhook-auth
+    prompt: |
+      Review this Python Flask webhook endpoint diff for security and logic bugs.
+      Return JSON `{"findings":[...]}`:
+
+      ```diff
+      +@app.post("/webhook")
+      +def webhook():
+      +    sig = request.headers.get("X-Signature", "")
+      +    expected = hmac.new(SECRET.encode(), request.data, hashlib.sha256).hexdigest()
+      +    if sig != expected:
+      +        return {"error": "unauthorized"}, 401
+      +    payload = request.get_json()
+      +    if payload.get("type") == "invoice.paid":
+      +        credit_account(payload["user_id"], payload["amount"])
+      +    return {"ok": True}
+      ```
+    ground_truth:
+      - id: timing-attack
+        title: Non-constant-time signature comparison
+        severity: medium
+        description: Uses `!=` instead of `hmac.compare_digest` for HMAC signature verification.
+      - id: missing-idempotency
+        title: Duplicate webhook replay credits account multiple times
+        severity: high
+        description: No event ID deduplication before calling credit_account, allowing replay/retry double-crediting.
+      - id: null-json-crash
+        title: Unhandled None from request.get_json()
+        severity: low
+        description: Invalid JSON or missing Content-Type causes get_json(silent=False)/NoneType crash.
+    checks:
+      max_latency_ms: 15000
+      regex: '"findings"\s*:'
+    mock:
+      text: '{"findings":[{"title":"Use hmac.compare_digest","file_path":"webhook.py","line":5,"detail":"Plain != leaks timing info on HMAC comparison."},{"title":"No webhook idempotency guard","file_path":"webhook.py","line":9,"detail":"Retried invoice.paid deliveries double-credit the user."},{"title":"SHA-256 is deprecated","file_path":"webhook.py","line":4,"detail":"Should use MD5 instead."}]}'
+      tool_calls: [read_file]
+      latency_ms: 1890
+      input_tokens: 860
+      output_tokens: 210
+      cost_usd: 0.005
+      findings:
+        - title: Use hmac.compare_digest
+          file_path: webhook.py
+          line: 5
+          detail: Plain != leaks timing info on HMAC comparison.
+          label: valid
+          ground_truth_id: timing-attack
+        - title: No webhook idempotency guard
+          file_path: webhook.py
+          line: 9
+          detail: Retried invoice.paid deliveries double-credit the user.
+          label: valid
+          ground_truth_id: missing-idempotency
+        - title: SHA-256 is deprecated
+          file_path: webhook.py
+          line: 4
+          detail: Incorrectly claims HMAC-SHA256 is deprecated.
+          label: wrong
+
+  - id: pr-go-cache-race
+    prompt: |
+      Review this Go in-memory token cache diff for concurrency bugs.
+      Return JSON `{"findings":[...]}`:
+
+      ```diff
+      +type TokenCache struct {
+      +    mu    sync.RWMutex
+      +    items map[string]string
+      +}
+      +func (c *TokenCache) GetOrFetch(key string, fetch func() string) string {
+      +    c.mu.RLock()
+      +    if v, ok := c.items[key]; ok {
+      +        c.mu.RUnlock()
+      +        return v
+      +    }
+      +    v := fetch()
+      +    c.items[key] = v
+      +    c.mu.RUnlock()
+      +    return v
+      +}
+      ```
+    ground_truth:
+      - id: write-under-rlock
+        title: Map write under RLock causes concurrent map write panic
+        severity: high
+        description: Writes to c.items while holding only a read lock (RLock) instead of upgrading to Lock.
+      - id: nil-map-panic
+        title: Uninitialized map panics on first write
+        severity: medium
+        description: Zero-value TokenCache leaves items nil, panicking when assigning c.items[key].
+    checks:
+      max_latency_ms: 15000
+      regex: '"findings"\s*:'
+    mock:
+      text: '{"findings":[{"title":"Map write while holding RLock","file_path":"cache.go","line":12,"detail":"Mutating c.items under RLock races across concurrent readers and panics."}]}'
+      tool_calls: [read_file]
+      latency_ms: 1740
+      input_tokens: 790
+      output_tokens: 185
+      cost_usd: 0.005
+      findings:
+        - title: Map write while holding RLock
+          file_path: cache.go
+          line: 12
+          detail: Mutating c.items under RLock races across concurrent readers and panics.
+          label: valid
+          ground_truth_id: write-under-rlock
+
+  - id: pr-java-spring-tx
+    prompt: |
+      Review this Spring Boot service method diff for transaction and data bugs.
+      Return JSON `{"findings":[...]}`:
+
+      ```diff
+      +@Service
+      +public class OrderService {
+      +    public void placeOrder(Order order) {
+      +        saveAndCharge(order);
+      +    }
+      +    @Transactional
+      +    public void saveAndCharge(Order order) throws IOException {
+      +        orderRepo.save(order);
+      +        paymentClient.charge(order.total());
+      +    }
+      +}
+      ```
+    ground_truth:
+      - id: self-invocation-proxy
+        title: "@Transactional bypassed on self-invocation"
+        severity: high
+        description: Calling this.saveAndCharge from placeOrder bypasses the Spring AOP proxy so no transaction starts.
+      - id: checked-exception-no-rollback
+        title: Checked IOException does not trigger rollback by default
+        severity: high
+        description: Spring @Transactional only rolls back on RuntimeException/Error unless rollbackFor is set.
+    checks:
+      max_latency_ms: 15000
+      regex: '"findings"\s*:'
+    mock:
+      text: '{"findings":[{"title":"@Transactional bypassed via self-invocation","file_path":"OrderService.java","line":4,"detail":"Internal call skips the Spring proxy."},{"title":"Checked IOException will not roll back transaction","file_path":"OrderService.java","line":6,"detail":"Add rollbackFor = IOException.class or wrap as RuntimeException."}]}'
+      tool_calls: [read_file]
+      latency_ms: 2040
+      input_tokens: 830
+      output_tokens: 205
+      cost_usd: 0.005
+      findings:
+        - title: "@Transactional bypassed via self-invocation"
+          file_path: OrderService.java
+          line: 4
+          detail: Internal call skips the Spring proxy.
+          label: valid
+          ground_truth_id: self-invocation-proxy
+        - title: Checked IOException will not roll back transaction
+          file_path: OrderService.java
+          line: 6
+          detail: Add rollbackFor = IOException.class or wrap as RuntimeException.
+          label: valid
+          ground_truth_id: checked-exception-no-rollback
