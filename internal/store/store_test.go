@@ -271,4 +271,23 @@ func TestOpenUpgradesMilestone2Database(t *testing.T) {
 	if len(runs) != 1 || runs[0].Source != "cli" {
 		t.Errorf("migrated runs = %+v", runs)
 	}
+
+	// Verify source_path tracking works after migration.
+	if _, err := st.SaveRun(context.Background(), store.RunInput{
+		SuiteName:  "proj",
+		SuitePath:  "imported",
+		Runner:     "claude",
+		Source:     "import",
+		SourcePath: "/tmp/sessions/a.jsonl",
+		Results:    []eval.CaseResult{{CaseID: "a"}},
+	}); err != nil {
+		t.Fatalf("SaveRun with SourcePath: %v", err)
+	}
+	paths, err := st.ImportedSourcePaths(context.Background())
+	if err != nil {
+		t.Fatalf("ImportedSourcePaths: %v", err)
+	}
+	if !paths["/tmp/sessions/a.jsonl"] || len(paths) != 1 {
+		t.Errorf("paths = %+v, want {/tmp/sessions/a.jsonl: true}", paths)
+	}
 }

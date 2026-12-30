@@ -204,6 +204,26 @@ func TestSeedAndImportCommands(t *testing.T) {
 			t.Errorf("import output missing %q:\n%s", want, stdout.String())
 		}
 	}
+
+	// Directory batch import with duplicate skipping.
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(tx), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "s2.jsonl"), []byte(tx), 0o644)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"import", dir, "--benchmark", "batch-demo", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dir import exit %d (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "2 imported · 0 skipped · 0 failed") {
+		t.Errorf("dir import output = %q", stdout.String())
+	}
+	stdout.Reset()
+	if code := run([]string{"import", dir, "--benchmark", "batch-demo", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("repeat dir import exit %d", code)
+	}
+	if !strings.Contains(stdout.String(), "0 imported · 2 skipped · 0 failed") {
+		t.Errorf("repeat dir import output = %q", stdout.String())
+	}
 }
 
 func TestHelpExitsZero(t *testing.T) {

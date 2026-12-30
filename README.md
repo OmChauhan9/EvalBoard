@@ -31,13 +31,19 @@ go run ./cmd/evalboard serve
 
 Choose **Import session**, select a recent local transcript or drop a JSONL file, and choose the benchmark and case that match the original task. Optionally add a model, effort, repository, commit or diff. **Import & grade** opens the saved run. Choose **Custom / trace only** to inspect a session without grading it.
 
-Imports read completed sessions without starting an agent. The inbox searches local Claude Code projects and Antigravity logs, including T3's Antigravity provider directory. Inline uploads have a 25 MiB JSON request limit. For larger requests, use the CLI with a local path.
+To import older sessions or whole projects in one batch, switch to the **Import project** tab inside **Import session**. Select one or more local Claude Code project folders or Antigravity session roots, preview all sessions across all dates (beyond the 100-entry single-session inbox), and import them together. Batch imports skip already-imported files by default, report per-file failures, and save sessions as ungraded traces.
+
+Imports read completed sessions without starting an agent. The inbox searches local Claude Code projects and Antigravity logs, including T3's Antigravity provider directory. Inline uploads have a 25 MiB JSON request limit. For larger files or directory batches from the terminal, use `evalboard import`:
 
 ```sh
+# Single session graded against a suite case
 go run ./cmd/evalboard import /path/to/session.jsonl \
   --suite benchmarks/code-review.yaml \
   --case pr-go-sql-handler \
   --repo my-repo
+
+# Whole project folder (skips duplicates by default; add --recursive for nested subagent logs)
+go run ./cmd/evalboard import ~/.claude/projects/-Users-you-MyRepo --benchmark my-repo
 ```
 
 ### Reading scores

@@ -1,15 +1,39 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FileUp, Play, Upload, X } from "lucide-react";
-import { request, useData, type Detail, type Session, type Suite } from "./api";
+import {
+  CheckSquare,
+  FileUp,
+  FolderKanban,
+  Play,
+  Square,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  request,
+  useData,
+  type BatchImportResult,
+  type Detail,
+  type Project,
+  type ProjectPreview,
+  type Session,
+  type Suite,
+} from "./api";
 import { date, Loading, suiteName, Status } from "./ui";
 
-type Props = { suites: Suite[]; initial?: string; done: (id: number) => void };
+type Props = {
+  suites: Suite[];
+  initial?: string;
+  done: (id: number) => void;
+  openRuns: () => void;
+};
+
 export function Dialog({
   close,
   mode,
   ...props
 }: Props & { close: () => void; mode: "import" | "run" }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [tab, setTab] = useState<"session" | "project">("session");
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -19,16 +43,53 @@ export function Dialog({
     <dialog ref={ref} onCancel={close} aria-labelledby="dialog-title">
       <div className="dialog-title">
         <h2 id="dialog-title">
-          {mode === "import" ? "Import session" : "Run benchmark"}
+          {mode === "import"
+            ? tab === "project"
+              ? "Import project"
+              : "Import session"
+            : "Run benchmark"}
         </h2>
         <button className="plain" onClick={close} aria-label="Close">
           <X size={19} />
         </button>
       </div>
-      {mode === "import" ? <Import {...props} /> : <Launch {...props} />}
+      {mode === "import" ? (
+        <>
+          <div className="dialog-tabs" role="tablist" aria-label="Import mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "session"}
+              className="plain"
+              onClick={() => setTab("session")}
+            >
+              <Upload size={14} />
+              Single session
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "project"}
+              className="plain"
+              onClick={() => setTab("project")}
+            >
+              <FolderKanban size={14} />
+              Import project
+            </button>
+          </div>
+          {tab === "project" ? (
+            <ImportProject done={props.done} openRuns={props.openRuns} />
+          ) : (
+            <Import {...props} />
+          )}
+        </>
+      ) : (
+        <Launch {...props} />
+      )}
     </dialog>
   );
 }
+
 function Import({ suites, initial, done }: Props) {
   const { data, error } = useData<{ sessions: Session[] }>(
     "sessions?limit=100",
@@ -36,7 +97,9 @@ function Import({ suites, initial, done }: Props) {
   const [query, search] = useState("");
   const [file, pickFile] = useState<File>();
   const [path, pickPath] = useState("");
-  const [name, choose] = useState(initial || "");
+  const [name, choose] = useState(
+    suites.some((s) => s.name === initial) ? initial! : "",
+  );
   const [caseID, chooseCase] = useState("");
   const [busy, saving] = useState(false);
   const [failure, fail] = useState("");
@@ -250,6 +313,360 @@ function Import({ suites, initial, done }: Props) {
     </form>
   );
 }
+
+function shortDay(iso: string) {
+  return new Date(iso).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function fileName(p: string) {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+function ImportProject({
+  done,
+  openRuns,
+}: {
+  done: (id: number) => void;
+  openRuns: () => void;
+}) {
+  const [includeNested, setIncludeNested] = useState(false);
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+  const { data, error } = useData<{ projects: Project[] }>(
+    `projects?include_nested=${includeNested}`,
+    reloadKey,
+  );
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [benchmark, setBenchmark] = useState("");
+  const [preview, setPreview] = useState<ProjectPreview>();
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [result, setResult] = useState<BatchImportResult>();
+
+  const projects = data?.projects.filter((p) =>
+    [p.name, p.folder, p.source]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+
+  useEffect(() => {
+    if (!selected.length) {
+      setPreview(undefined);
+      setPreviewError("");
+      setPreviewLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    setPreviewError("");
+    request<ProjectPreview>(
+      "projects/preview",
+      "POST",
+      { dirs: selected, include_nested: includeNested },
+      controller.signal,
+    )
+      .then((res) => {
+        setPreview(res);
+        setPreviewLoading(false);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setPreviewError((err as Error).message);
+          setPreviewLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [selected, includeNested, reloadKey]);
+
+  function toggle(dir: string) {
+    setResult(undefined);
+    setFailure("");
+    setSelected((prev) =>
+      prev.includes(dir) ? prev.filter((d) => d !== dir) : [...prev, dir],
+    );
+  }
+
+  function selectAllVisible() {
+    if (!projects) return;
+    setResult(undefined);
+    setSelected(projects.map((p) => p.dir));
+  }
+
+  async function importSelected(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!selected.length) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      const res = await request<BatchImportResult>("import/batch", "POST", {
+        dirs: selected,
+        include_nested: includeNested,
+        benchmark: benchmark.trim(),
+        skip_duplicates: skipDuplicates,
+      });
+      setResult(res);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setFailure((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (result) {
+    return (
+      <div className="batch-report">
+        <p className="batch-summary" role="status">
+          <strong>{result.imported} imported</strong> ·{" "}
+          <span>{result.skipped} skipped</span> ·{" "}
+          <span className={result.failed ? "bad" : ""}>
+            {result.failed} failed
+          </span>{" "}
+          ({result.total} total)
+        </p>
+        <div className="inbox batch-results">
+          {result.results.map((item) => (
+            <div className="batch-item" key={item.path + ":" + item.status}>
+              <div>
+                <strong>{item.session_id || fileName(item.path)}</strong>
+                <small title={item.path}>
+                  {[
+                    item.project,
+                    fileName(item.path),
+                    item.reason || item.error,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </div>
+              {item.run_id ? (
+                <button
+                  type="button"
+                  className="plain run-link"
+                  onClick={() => done(item.run_id!)}
+                >
+                  Run #{item.run_id}
+                </button>
+              ) : (
+                <span
+                  className={
+                    item.status === "failed" ? "tag-pill bad" : "tag-pill muted"
+                  }
+                >
+                  {item.status}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="batch-actions">
+          <button
+            type="button"
+            className="plain"
+            onClick={() => {
+              setResult(undefined);
+              setSelected([]);
+            }}
+          >
+            Import more
+          </button>
+          <button type="button" className="primary" onClick={openRuns}>
+            View run history
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const importCount = preview
+    ? skipDuplicates
+      ? preview.new_count
+      : preview.total
+    : 0;
+
+  return (
+    <form onSubmit={importSelected}>
+      <div className="project-controls">
+        <input
+          aria-label="Search projects"
+          type="search"
+          placeholder="Search local projects (all dates)"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button
+          type="button"
+          className="plain"
+          disabled={!projects?.length}
+          onClick={selectAllVisible}
+        >
+          Select all
+        </button>
+        <button
+          type="button"
+          className="plain"
+          disabled={!selected.length}
+          onClick={() => setSelected([])}
+        >
+          Clear
+        </button>
+      </div>
+      <div className="inbox project-list" aria-label="Local projects">
+        {!projects ? (
+          <Loading error={error} />
+        ) : !projects.length ? (
+          <p>No local project folders found.</p>
+        ) : (
+          projects.map((p) => {
+            const checked = selected.includes(p.dir);
+            const range =
+              shortDay(p.oldest_at) === shortDay(p.newest_at)
+                ? shortDay(p.newest_at)
+                : `${shortDay(p.oldest_at)} – ${shortDay(p.newest_at)}`;
+            return (
+              <button
+                type="button"
+                className="project-row"
+                aria-pressed={checked}
+                key={p.dir}
+                title={p.dir}
+                onClick={() => toggle(p.dir)}
+              >
+                {checked ? <CheckSquare size={15} /> : <Square size={15} />}
+                <div className="project-meta">
+                  <strong>
+                    {p.name} <span className="tag-pill">{p.source}</span>
+                  </strong>
+                  <small>
+                    {p.session_count}{" "}
+                    {p.session_count === 1 ? "session" : "sessions"}
+                    {p.imported_count > 0
+                      ? ` · ${p.imported_count} imported`
+                      : ""}
+                    {!includeNested && p.nested_count
+                      ? ` · +${p.nested_count} nested`
+                      : ""}
+                    {` · ${range}`}
+                  </small>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {selected.length > 0 && (
+        <div className="preview-section">
+          <small>
+            {previewLoading
+              ? "Loading session preview…"
+              : preview
+                ? `Preview · ${preview.total} ${preview.total === 1 ? "session" : "sessions"} (${preview.new_count} new${preview.already_imported ? `, ${preview.already_imported} already imported` : ""})`
+                : ""}
+          </small>
+          {previewError && (
+            <p role="alert" className="bad">
+              {previewError}
+            </p>
+          )}
+          {preview && preview.sessions.length > 0 && (
+            <div className="inbox preview-list" aria-label="Session preview">
+              {preview.sessions.slice(0, 60).map((s) => (
+                <div className="batch-item" key={s.path}>
+                  <div>
+                    <strong>
+                      {s.prompt_preview || s.session_id || fileName(s.path)}
+                    </strong>
+                    <small>
+                      {[s.project, s.model || s.source, date(s.modified_at)]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  </div>
+                  {s.already_imported && (
+                    <span className="tag-pill muted">imported</span>
+                  )}
+                </div>
+              ))}
+              {preview.sessions.length > 60 && (
+                <p>
+                  Showing 60 of {preview.sessions.length} sessions in preview.
+                  All {preview.sessions.length} will be processed on import.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <label>
+        Benchmark name (optional)
+        <input
+          value={benchmark}
+          placeholder="Default: each project's name"
+          onChange={(e) => setBenchmark(e.target.value)}
+        />
+      </label>
+
+      <div className="check-options">
+        <label className="check-inline">
+          <input
+            type="checkbox"
+            checked={skipDuplicates}
+            onChange={(e) => setSkipDuplicates(e.target.checked)}
+          />
+          Skip already imported sessions
+        </label>
+        <label className="check-inline">
+          <input
+            type="checkbox"
+            checked={includeNested}
+            onChange={(e) => setIncludeNested(e.target.checked)}
+          />
+          Include nested subagent logs
+        </label>
+      </div>
+
+      <small>
+        Batch imports save sessions as ungraded traces and skip duplicates by
+        default.
+      </small>
+
+      {failure && (
+        <p role="alert" className="bad">
+          {failure}
+        </p>
+      )}
+      <button
+        className="primary"
+        disabled={
+          busy ||
+          !selected.length ||
+          previewLoading ||
+          (!!preview && importCount === 0)
+        }
+      >
+        <Upload size={16} />
+        {busy
+          ? "Importing project…"
+          : preview
+            ? skipDuplicates
+              ? `Import ${preview.new_count} new ${preview.new_count === 1 ? "session" : "sessions"}`
+              : `Import ${preview.total} ${preview.total === 1 ? "session" : "sessions"}`
+            : "Import selected projects"}
+      </button>
+    </form>
+  );
+}
+
 type Progress = {
   type: string;
   case_id?: string;
@@ -286,6 +703,8 @@ function Launch({ suites, initial, done }: Props) {
       }
       if (progress.type === "run_error") {
         fail(progress.error || "Run failed");
+        start(false);
+        listen("");
         events.close();
       }
     };
@@ -299,6 +718,8 @@ function Launch({ suites, initial, done }: Props) {
     events.onerror = () => {
       events.close();
       fail("Progress stream disconnected. Check run history for the result.");
+      start(false);
+      listen("");
     };
     return () => events.close();
   }, [stream]);

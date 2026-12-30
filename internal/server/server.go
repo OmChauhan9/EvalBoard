@@ -114,7 +114,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
 	s.mux.HandleFunc("GET /api/jobs/{id}/events", s.handleJobEvents)
 	s.mux.HandleFunc("GET /api/sessions", s.handleDiscoverSessions)
+	s.mux.HandleFunc("GET /api/projects", s.handleListProjects)
+	s.mux.HandleFunc("POST /api/projects/preview", s.handlePreviewProjects)
 	s.mux.HandleFunc("POST /api/import", s.handleImportSession)
+	s.mux.HandleFunc("POST /api/import/batch", s.handleImportBatch)
 	s.mux.HandleFunc("PATCH /api/findings/{id}", s.handleUpdateFinding)
 	s.mux.HandleFunc("POST /api/cases/{id}/findings", s.handleAddFinding)
 	s.mux.HandleFunc("POST /api/cases/{id}/tags", s.handleAddTag)
@@ -516,6 +519,230 @@ func (s *Server) handleDiscoverSessions(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
 }
 
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	includeNested := r.URL.Query().Get("include_nested") == "true" || r.URL.Query().Get("include_nested") == "1"
+	imported, err := s.store.ImportedSourcePaths(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	projects, err := importer.DiscoverProjects(s.roots, includeNested, imported)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if projects == nil {
+		projects = []importer.ProjectInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+}
+
+func (s *Server) handlePreviewProjects(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dirs          []string `json:"dirs"`
+		IncludeNested bool     `json:"include_nested"`
+	}
+	if err := decodeJSON(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Dirs) == 0 {
+		writeError(w, http.StatusBadRequest, "select at least one project directory")
+		return
+	}
+	imported, err := s.store.ImportedSourcePaths(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sessions, err := importer.ListProjectSessions(req.Dirs, s.roots, req.IncludeNested, imported)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	alreadyImported := 0
+	for _, sess := range sessions {
+		if sess.AlreadyImported {
+			alreadyImported++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":            len(sessions),
+		"new_count":        len(sessions) - alreadyImported,
+		"already_imported": alreadyImported,
+		"sessions":         sessions,
+	})
+}
+
+type batchItemResult struct {
+	Path      string `json:"path"`
+	Project   string `json:"project,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Status    string `json:"status"` // "imported", "skipped", "failed"
+	RunID     int64  `json:"run_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (s *Server) handleImportBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dirs           []string `json:"dirs"`
+		Paths          []string `json:"paths"`
+		IncludeNested  bool     `json:"include_nested"`
+		Benchmark      string   `json:"benchmark"`
+		SkipDuplicates *bool    `json:"skip_duplicates"`
+	}
+	if err := decodeJSON(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Dirs) == 0 && len(req.Paths) == 0 {
+		writeError(w, http.StatusBadRequest, "either dirs or paths is required")
+		return
+	}
+	skipDuplicates := true
+	if req.SkipDuplicates != nil {
+		skipDuplicates = *req.SkipDuplicates
+	}
+
+	imported, err := s.store.ImportedSourcePaths(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var items []importer.ProjectSession
+	if len(req.Paths) > 0 {
+		seen := map[string]bool{}
+		for _, p := range req.Paths {
+			if err := importer.ValidateImportPath(p, s.roots); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			cp := importer.CanonicalPath(p)
+			if seen[cp] {
+				continue
+			}
+			seen[cp] = true
+			items = append(items, importer.ProjectSession{
+				SessionInfo:     importer.SessionInfo{Path: cp},
+				AlreadyImported: imported[cp],
+			})
+		}
+	} else {
+		var err error
+		items, err = importer.ListProjectSessions(req.Dirs, s.roots, req.IncludeNested, imported)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	customBench := strings.TrimSpace(req.Benchmark)
+	results := make([]batchItemResult, 0, len(items))
+	var importedCount, skippedCount, failedCount int
+
+	for _, item := range items {
+		canon := importer.CanonicalPath(item.Path)
+		if skipDuplicates && imported[canon] {
+			skippedCount++
+			results = append(results, batchItemResult{
+				Path:      canon,
+				Project:   item.Project,
+				SessionID: item.SessionID,
+				Status:    "skipped",
+				Reason:    "already imported",
+			})
+			continue
+		}
+
+		parsed, err := importer.ParseFile(canon)
+		if err != nil {
+			failedCount++
+			results = append(results, batchItemResult{
+				Path:      canon,
+				Project:   item.Project,
+				SessionID: item.SessionID,
+				Status:    "failed",
+				Error:     err.Error(),
+			})
+			continue
+		}
+
+		repo := ""
+		if parsed.CWD != "" {
+			repo = filepath.Base(parsed.CWD)
+		} else if item.Project != "" {
+			repo = item.Project
+		}
+		suiteName := customBench
+		if suiteName == "" {
+			if item.Project != "" {
+				suiteName = item.Project
+			} else if repo != "" {
+				suiteName = repo
+			} else {
+				suiteName = "imported-sessions"
+			}
+		}
+		caseID := parsed.SessionID
+		if caseID == "" {
+			caseID = item.SessionID
+		}
+		if caseID == "" {
+			caseID = strings.TrimSuffix(filepath.Base(canon), filepath.Ext(canon))
+		}
+
+		runID, err := s.store.SaveRun(r.Context(), store.RunInput{
+			SuiteName:   suiteName,
+			SuitePath:   "imported",
+			Runner:      parsed.Source,
+			Model:       parsed.Model,
+			Effort:      parsed.Effort,
+			Concurrency: 1,
+			Source:      "import",
+			SourcePath:  canon,
+			Repo:        repo,
+			StartedAt:   parsed.StartedAt,
+			Duration:    parsed.Output.Duration,
+			Results: []eval.CaseResult{{
+				CaseID:   caseID,
+				Output:   parsed.Output,
+				Findings: review.ExtractFindings(parsed.Output.Text),
+			}},
+		})
+		if err != nil {
+			failedCount++
+			results = append(results, batchItemResult{
+				Path:      canon,
+				Project:   suiteName,
+				SessionID: caseID,
+				Status:    "failed",
+				Error:     err.Error(),
+			})
+			continue
+		}
+
+		imported[canon] = true
+		importedCount++
+		results = append(results, batchItemResult{
+			Path:      canon,
+			Project:   suiteName,
+			SessionID: caseID,
+			Status:    "imported",
+			RunID:     runID,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":    len(items),
+		"imported": importedCount,
+		"skipped":  skippedCount,
+		"failed":   failedCount,
+		"results":  results,
+	})
+}
+
 type importSessionRequest struct {
 	Path      string `json:"path"`
 	Content   string `json:"content"`
@@ -624,6 +851,10 @@ func (s *Server) handleImportSession(w http.ResponseWriter, r *http.Request) {
 	if repo == "" && parsed.CWD != "" {
 		repo = filepath.Base(parsed.CWD)
 	}
+	sourcePath := ""
+	if strings.TrimSpace(req.Content) == "" && strings.TrimSpace(req.Path) != "" {
+		sourcePath = importer.CanonicalPath(req.Path)
+	}
 	runID, err := s.store.SaveRun(r.Context(), store.RunInput{
 		SuiteName:   suiteName,
 		SuitePath:   suitePath,
@@ -632,6 +863,7 @@ func (s *Server) handleImportSession(w http.ResponseWriter, r *http.Request) {
 		Effort:      effort,
 		Concurrency: 1,
 		Source:      "import",
+		SourcePath:  sourcePath,
 		Repo:        repo,
 		CommitSHA:   strings.TrimSpace(req.CommitSHA),
 		StartedAt:   parsed.StartedAt,
