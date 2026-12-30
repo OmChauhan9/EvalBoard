@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -413,6 +414,37 @@ func TestProjectDiscoveryPreviewAndBatchImportDeduplicatesAndReportsFailures(t *
 	_ = json.NewDecoder(batchResp2.Body).Decode(&batch2)
 	if batch2.Imported != 0 || batch2.Skipped != 2 || batch2.Failed != 1 {
 		t.Fatalf("second batch = %+v, want 0 imported, 2 skipped, 1 failed", batch2)
+	}
+
+	// 5. Importing >200 sessions in a nested-path folder groups all under CWD basename.
+	projLarge := filepath.Join(root, "-Users-dev-work-Alpha")
+	if err := os.MkdirAll(projLarge, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tx := []byte(`{"type":"user","sessionId":"lg","cwd":"/Users/dev/work/Alpha","message":{"content":"hi"}}` + "\n" + `{"type":"assistant","sessionId":"lg","message":{"id":"m","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}]}}` + "\n")
+	for i := range 201 {
+		_ = os.WriteFile(filepath.Join(projLarge, fmt.Sprintf("s-%03d.jsonl", i)), tx, 0o644)
+	}
+	largeBody, _ := json.Marshal(map[string]any{"dirs": []string{projLarge}})
+	largeResp, err := http.Post(ts.URL+"/api/import/batch", "application/json", bytes.NewReader(largeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer largeResp.Body.Close()
+	var large struct {
+		Imported int `json:"imported"`
+		Results  []struct {
+			Project string `json:"project"`
+		} `json:"results"`
+	}
+	_ = json.NewDecoder(largeResp.Body).Decode(&large)
+	if large.Imported != 201 {
+		t.Fatalf("large batch imported = %d, want 201", large.Imported)
+	}
+	for i, r := range large.Results {
+		if r.Project != "Alpha" {
+			t.Fatalf("result[%d].project = %q, want Alpha", i, r.Project)
+		}
 	}
 }
 

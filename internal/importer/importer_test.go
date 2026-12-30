@@ -254,6 +254,20 @@ func TestDiscoverProjectsAndListSessions(t *testing.T) {
 	if _, err := importer.ListProjectSessions([]string{t.TempDir()}, roots, false, imported); err == nil {
 		t.Error("expected outside dir to be rejected")
 	}
+
+	// Symlinked directory import and relative-vs-absolute CanonicalPath.
+	linkDir := filepath.Join(t.TempDir(), "proj-link")
+	if err := os.Symlink(projA, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	collected, err := importer.CollectFilesInDir(linkDir, false)
+	if err != nil || len(collected) != 2 {
+		t.Fatalf("CollectFilesInDir(symlink) = %v, %v; want 2 files", collected, err)
+	}
+	t.Chdir(filepath.Dir(projA))
+	if got, want := importer.CanonicalPath(filepath.Join(filepath.Base(projA), "a1.jsonl")), importer.CanonicalPath(filepath.Join(projA, "a1.jsonl")); got != want {
+		t.Errorf("CanonicalPath relative=%q != absolute=%q", got, want)
+	}
 }
 
 func TestShallowTranscriptPath(t *testing.T) {

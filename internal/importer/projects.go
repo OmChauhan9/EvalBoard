@@ -42,11 +42,11 @@ func CanonicalPath(path string) string {
 	if path == "" {
 		return ""
 	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return filepath.Clean(resolved)
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		return filepath.Clean(abs)
 	}
 	return filepath.Clean(path)
 }
@@ -194,6 +194,11 @@ func ListProjectSessions(dirs []string, roots []DiscoveryRoot, includeNested boo
 		}
 		if i < maxBatchPreviewPeeks {
 			peekSession(&info)
+			// Avoid peekSession's raw parent-dir fallback (e.g. "-Users-..." or
+			// "subagents") diverging from the >200 fallback name when CWD is absent.
+			if info.Project == filepath.Base(filepath.Dir(info.Path)) {
+				info.Project = ""
+			}
 		} else {
 			info.SessionID = inferSessionID(info.Path)
 		}
@@ -220,7 +225,8 @@ func CollectFilesInDir(dir string, recursive bool) ([]string, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", dir)
 	}
-	topFiles, nestedFiles := collectTranscriptFiles(dir, "", "", recursive)
+	resolved := CanonicalPath(dir)
+	topFiles, nestedFiles := collectTranscriptFiles(resolved, "", "", recursive)
 	files := topFiles
 	if recursive {
 		files = append(files, nestedFiles...)

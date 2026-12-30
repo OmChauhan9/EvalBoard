@@ -241,7 +241,19 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "evalboard: --suite and --case apply to single-file imports; directory imports save ungraded traces")
 			return 2
 		}
-		return runImportDir(positional[0], strings.TrimSpace(*benchmark), strings.TrimSpace(*repo), *recursive, *skipDuplicates, *dbPath, stdout, stderr)
+		return runImportDir(
+			positional[0],
+			strings.TrimSpace(*benchmark),
+			strings.TrimSpace(*model),
+			strings.TrimSpace(*effort),
+			strings.TrimSpace(*repo),
+			strings.TrimSpace(*commitSHA),
+			*recursive,
+			*skipDuplicates,
+			*dbPath,
+			stdout,
+			stderr,
+		)
 	}
 
 	parsed, err := importer.ParseFile(positional[0])
@@ -383,7 +395,7 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runImportDir(dir, benchmark, repoOverride string, recursive, skipDuplicates bool, dbPath string, stdout, stderr io.Writer) int {
+func runImportDir(dir, benchmark, modelOverride, effortOverride, repoOverride, commitOverride string, recursive, skipDuplicates bool, dbPath string, stdout, stderr io.Writer) int {
 	files, err := importer.CollectFilesInDir(dir, recursive)
 	if err != nil {
 		fmt.Fprintf(stderr, "evalboard: import %s: %v\n", dir, err)
@@ -436,16 +448,25 @@ func runImportDir(dir, benchmark, repoOverride string, recursive, skipDuplicates
 		if caseID == "" {
 			caseID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		}
+		resolvedModel := modelOverride
+		if resolvedModel == "" {
+			resolvedModel = parsed.Model
+		}
+		resolvedEffort := effortOverride
+		if resolvedEffort == "" {
+			resolvedEffort = parsed.Effort
+		}
 		runID, err := st.SaveRun(context.Background(), store.RunInput{
 			SuiteName:   suiteName,
 			SuitePath:   "imported",
 			Runner:      parsed.Source,
-			Model:       parsed.Model,
-			Effort:      parsed.Effort,
+			Model:       resolvedModel,
+			Effort:      resolvedEffort,
 			Concurrency: 1,
 			Source:      "import",
 			SourcePath:  path,
 			Repo:        resolvedRepo,
+			CommitSHA:   commitOverride,
 			StartedAt:   parsed.StartedAt,
 			Duration:    parsed.Output.Duration,
 			Results: []eval.CaseResult{{
@@ -461,7 +482,7 @@ func runImportDir(dir, benchmark, repoOverride string, recursive, skipDuplicates
 		}
 		importedPaths[path] = true
 		importedCount++
-		fmt.Fprintf(stdout, "imported #%d %s (%s · %s)\n", runID, filepath.Base(path), suiteName, nonEmptyStr(parsed.Model, parsed.Source))
+		fmt.Fprintf(stdout, "imported #%d %s (%s · %s)\n", runID, filepath.Base(path), suiteName, nonEmptyStr(resolvedModel, parsed.Source))
 	}
 
 	fmt.Fprintf(stdout, "\nbatch import: %d imported · %d skipped · %d failed (%d total)\n",

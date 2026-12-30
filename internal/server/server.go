@@ -677,9 +677,7 @@ func (s *Server) handleImportBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		suiteName := customBench
 		if suiteName == "" {
-			if item.Project != "" {
-				suiteName = item.Project
-			} else if repo != "" {
+			if repo != "" {
 				suiteName = repo
 			} else {
 				suiteName = "imported-sessions"
