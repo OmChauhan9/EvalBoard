@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -324,6 +325,126 @@ func TestDemoSeedStandingsAndBenchmarkDetail(t *testing.T) {
 	_ = json.NewDecoder(bResp.Body).Decode(&bDetail)
 	if bDetail.SuiteName != "code-review" || len(bDetail.Variants) != 3 || len(bDetail.GroundTruthByCase) != 4 {
 		t.Errorf("benchmark detail = %+v", bDetail)
+	}
+}
+
+func TestProjectDiscoveryPreviewAndBatchImportDeduplicatesAndReportsFailures(t *testing.T) {
+	root := t.TempDir()
+	projA := filepath.Join(root, "-Users-dev-Alpha")
+	projB := filepath.Join(root, "-Users-dev-Beta")
+	for _, d := range []string{projA, projB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goodA := filepath.Join(projA, "ok-a.jsonl")
+	badA := filepath.Join(projA, "bad-a.jsonl")
+	goodB := filepath.Join(projB, "ok-b.jsonl")
+	_ = os.WriteFile(goodA, []byte(`{"type":"user","sessionId":"a1","cwd":"/Users/dev/Alpha","message":{"content":"fix bug"}}`+"\n"+`{"type":"assistant","sessionId":"a1","message":{"id":"m1","model":"claude-sonnet-4-6","content":[{"type":"text","text":"fixed"}]}}`+"\n"), 0o644)
+	_ = os.WriteFile(badA, []byte(`{"unknown":"garbage"}`+"\n"), 0o644)
+	_ = os.WriteFile(goodB, []byte(`{"type":"user","sessionId":"b1","cwd":"/Users/dev/Beta","message":{"content":"check logs"}}`+"\n"+`{"type":"assistant","sessionId":"b1","message":{"id":"m2","model":"claude-opus","content":[{"type":"text","text":"checked"}]}}`+"\n"), 0o644)
+
+	ts, _, _ := newTestServer(t, []importer.DiscoveryRoot{{Source: "claude", Dir: root}})
+
+	// 1. List projects.
+	projResp, err := http.Get(ts.URL + "/api/projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer projResp.Body.Close()
+	var listed struct {
+		Projects []importer.ProjectInfo `json:"projects"`
+	}
+	if err := json.NewDecoder(projResp.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Projects) != 2 {
+		t.Fatalf("got %d projects, want 2", len(listed.Projects))
+	}
+
+	// 2. Preview both projects.
+	prevBody, _ := json.Marshal(map[string]any{"dirs": []string{projA, projB}})
+	prevResp, err := http.Post(ts.URL+"/api/projects/preview", "application/json", bytes.NewReader(prevBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prevResp.Body.Close()
+	var prev struct {
+		Total           int                       `json:"total"`
+		NewCount        int                       `json:"new_count"`
+		AlreadyImported int                       `json:"already_imported"`
+		Sessions        []importer.ProjectSession `json:"sessions"`
+	}
+	_ = json.NewDecoder(prevResp.Body).Decode(&prev)
+	if prev.Total != 3 || prev.NewCount != 3 || prev.AlreadyImported != 0 {
+		t.Fatalf("preview = %+v, want total=3 new=3", prev)
+	}
+
+	// 3. Batch import both projects: 2 imported, 0 skipped, 1 failed (bad-a.jsonl).
+	batchResp, err := http.Post(ts.URL+"/api/import/batch", "application/json", bytes.NewReader(prevBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batchResp.Body.Close()
+	if batchResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/import/batch status = %d", batchResp.StatusCode)
+	}
+	var batch struct {
+		Total    int `json:"total"`
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+		Failed   int `json:"failed"`
+	}
+	_ = json.NewDecoder(batchResp.Body).Decode(&batch)
+	if batch.Imported != 2 || batch.Skipped != 0 || batch.Failed != 1 {
+		t.Fatalf("first batch = %+v, want 2 imported, 0 skipped, 1 failed", batch)
+	}
+
+	// 4. Repeat batch import: the 2 valid files must be skipped as duplicates.
+	batchResp2, err := http.Post(ts.URL+"/api/import/batch", "application/json", bytes.NewReader(prevBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batchResp2.Body.Close()
+	var batch2 struct {
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+		Failed   int `json:"failed"`
+	}
+	_ = json.NewDecoder(batchResp2.Body).Decode(&batch2)
+	if batch2.Imported != 0 || batch2.Skipped != 2 || batch2.Failed != 1 {
+		t.Fatalf("second batch = %+v, want 0 imported, 2 skipped, 1 failed", batch2)
+	}
+
+	// 5. Importing >200 sessions in a nested-path folder groups all under CWD basename.
+	projLarge := filepath.Join(root, "-Users-dev-work-Alpha")
+	if err := os.MkdirAll(projLarge, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tx := []byte(`{"type":"user","sessionId":"lg","cwd":"/Users/dev/work/Alpha","message":{"content":"hi"}}` + "\n" + `{"type":"assistant","sessionId":"lg","message":{"id":"m","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}]}}` + "\n")
+	for i := range 201 {
+		_ = os.WriteFile(filepath.Join(projLarge, fmt.Sprintf("s-%03d.jsonl", i)), tx, 0o644)
+	}
+	largeBody, _ := json.Marshal(map[string]any{"dirs": []string{projLarge}})
+	largeResp, err := http.Post(ts.URL+"/api/import/batch", "application/json", bytes.NewReader(largeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer largeResp.Body.Close()
+	var large struct {
+		Imported int `json:"imported"`
+		Results  []struct {
+			Project string `json:"project"`
+		} `json:"results"`
+	}
+	_ = json.NewDecoder(largeResp.Body).Decode(&large)
+	if large.Imported != 201 {
+		t.Fatalf("large batch imported = %d, want 201", large.Imported)
+	}
+	for i, r := range large.Results {
+		if r.Project != "Alpha" {
+			t.Fatalf("result[%d].project = %q, want Alpha", i, r.Project)
+		}
 	}
 }
 

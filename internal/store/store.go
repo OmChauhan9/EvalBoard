@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	effort        TEXT    NOT NULL DEFAULT '',
 	concurrency   INTEGER NOT NULL DEFAULT 1,
 	source        TEXT    NOT NULL DEFAULT 'cli',
+	source_path   TEXT    NOT NULL DEFAULT '',
 	repo          TEXT    NOT NULL DEFAULT '',
 	commit_sha    TEXT    NOT NULL DEFAULT '',
 	started_at    TEXT    NOT NULL,
@@ -148,6 +149,7 @@ type RunInput struct {
 	Effort      string
 	Concurrency int
 	Source      string // "cli", "api", "import", "demo"
+	SourcePath  string // canonical path of an imported local transcript
 	Repo        string
 	CommitSHA   string
 	StartedAt   time.Time
@@ -346,6 +348,7 @@ func migrateAdditiveColumns(db *sql.DB) error {
 		decl  string
 	}{
 		{"runs", "source", "TEXT NOT NULL DEFAULT 'cli'"},
+		{"runs", "source_path", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "repo", "TEXT NOT NULL DEFAULT ''"},
 		{"runs", "commit_sha", "TEXT NOT NULL DEFAULT ''"},
 		{"case_results", "ground_truth_count", "INTEGER NOT NULL DEFAULT 0"},
@@ -363,6 +366,9 @@ func migrateAdditiveColumns(db *sql.DB) error {
 				return fmt.Errorf("add %s.%s: %w", m.table, m.col, err)
 			}
 		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_source_path ON runs(source_path)`); err != nil {
+		return fmt.Errorf("create idx_runs_source_path: %w", err)
 	}
 	return nil
 }
@@ -442,12 +448,12 @@ func (s *Store) SaveRun(ctx context.Context, in RunInput) (int64, error) {
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO runs (
 			suite_name, suite_path, runner, model, effort, concurrency,
-			source, repo, commit_sha, started_at, duration_ns,
+			source, source_path, repo, commit_sha, started_at, duration_ns,
 			passed, failed, errored, total,
 			input_tokens, output_tokens, cost_usd
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.SuiteName, in.SuitePath, in.Runner, resolvedModel, in.Effort, concurrency,
-		source, in.Repo, in.CommitSHA, started.Format(time.RFC3339Nano), int64(in.Duration),
+		source, strings.TrimSpace(in.SourcePath), in.Repo, in.CommitSHA, started.Format(time.RFC3339Nano), int64(in.Duration),
 		passed, failed, errored, len(in.Results),
 		totalUsage.InputTokens, totalUsage.OutputTokens, totalUsage.CostUSD,
 	)
@@ -562,6 +568,25 @@ func (s *Store) CountRunsBySource(ctx context.Context, source string) (int, erro
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE source = ?`, source).Scan(&n)
 	return n, err
+}
+
+// ImportedSourcePaths returns the set of non-empty source_path values already
+// stored in runs, used to skip duplicates during batch project imports.
+func (s *Store) ImportedSourcePaths(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT source_path FROM runs WHERE source_path != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	paths := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		paths[p] = true
+	}
+	return paths, rows.Err()
 }
 
 // A transcript can have no applicable checks (for instance, tests_pass needs

@@ -17,6 +17,43 @@ export type Session = {
   prompt_preview?: string;
   modified_at: string;
 };
+export type Project = {
+  dir: string;
+  name: string;
+  folder: string;
+  source: string;
+  session_count: number;
+  nested_count?: number;
+  imported_count: number;
+  oldest_at: string;
+  newest_at: string;
+};
+export type ProjectSession = Session & {
+  project_dir: string;
+  already_imported?: boolean;
+};
+export type ProjectPreview = {
+  total: number;
+  new_count: number;
+  already_imported: number;
+  sessions: ProjectSession[];
+};
+export type BatchItemResult = {
+  path: string;
+  project?: string;
+  session_id?: string;
+  status: "imported" | "skipped" | "failed";
+  run_id?: number;
+  reason?: string;
+  error?: string;
+};
+export type BatchImportResult = {
+  total: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  results: BatchItemResult[];
+};
 export type Variant = { model: string; runner: string; effort: string };
 type Usage = {
   input_tokens?: number;

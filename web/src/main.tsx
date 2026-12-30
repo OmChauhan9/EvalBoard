@@ -153,11 +153,20 @@ function App() {
           initial={name}
           close={() => {
             open(undefined);
-            if (modal === "run") refresh();
+            refresh();
           }}
           done={(id) => {
             open(undefined);
             location.hash = runPath(id);
+          }}
+          openRuns={() => {
+            open(undefined);
+            if (location.hash === "#runs") {
+              refresh();
+            } else {
+              location.hash = "#runs";
+              navigate("#runs");
+            }
           }}
         />
       )}

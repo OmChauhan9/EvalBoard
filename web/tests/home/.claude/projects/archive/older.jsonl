@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"arch-1","cwd":"/Users/dev/archive","timestamp":"2026-11-10T10:00:00Z","message":{"role":"user","content":"Audit archive pagination"}}
+{"type":"assistant","sessionId":"arch-1","timestamp":"2026-11-10T10:00:03Z","message":{"id":"arch-m1","model":"claude-sonnet-4-6","usage":{"input_tokens":140,"output_tokens":45},"content":[{"type":"text","text":"Checked archive pagination cursor."}]}}

@@ -36,9 +36,10 @@ const usage = `usage:
   evalboard run <suite.yaml> [--runner mock|claude|agy] [--model NAME] [--effort LEVEL]
                              [--concurrency N] [--timeout DURATION] [--db PATH]
                              [--keep-sandbox] [--allow-cli-runner]
-  evalboard import <transcript.jsonl> [--benchmark NAME] [--case ID] [--suite PATH]
-                                      [--model NAME] [--effort LEVEL]
-                                      [--repo NAME] [--commit SHA] [--db PATH]
+  evalboard import <transcript.jsonl|dir> [--benchmark NAME] [--case ID] [--suite PATH]
+                                          [--model NAME] [--effort LEVEL]
+                                          [--repo NAME] [--commit SHA]
+                                          [--recursive] [--skip-duplicates] [--db PATH]
   evalboard serve [--addr 127.0.0.1:8080] [--db PATH] [--benchmarks DIR] [--demo]
   evalboard seed [--db PATH]
   evalboard runs list [--db PATH] [--limit N]
@@ -214,6 +215,8 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	effort := fs.String("effort", "", "override detected reasoning effort")
 	repo := fs.String("repo", "", "optional repository name")
 	commitSHA := fs.String("commit", "", "optional commit SHA")
+	recursive := fs.Bool("recursive", false, "include nested transcript files when importing a directory")
+	skipDuplicates := fs.Bool("skip-duplicates", true, "skip files already imported when importing a directory")
 	dbPath := fs.String("db", defaultDBPath, "SQLite database path")
 
 	positional, err := parseInterspersed(fs, args)
@@ -226,12 +229,31 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(positional) != 1 {
-		fmt.Fprintf(stderr, "evalboard: import takes exactly one transcript .jsonl file\n\n%s", usage)
+		fmt.Fprintf(stderr, "evalboard: import takes one transcript .jsonl file or directory\n\n%s", usage)
 		return 2
 	}
 	if *dbPath == "" {
 		fmt.Fprintln(stderr, "evalboard: --db must not be empty")
 		return 2
+	}
+	if info, err := os.Stat(positional[0]); err == nil && info.IsDir() {
+		if strings.TrimSpace(*suitePath) != "" || strings.TrimSpace(*caseID) != "" {
+			fmt.Fprintln(stderr, "evalboard: --suite and --case apply to single-file imports; directory imports save ungraded traces")
+			return 2
+		}
+		return runImportDir(
+			positional[0],
+			strings.TrimSpace(*benchmark),
+			strings.TrimSpace(*model),
+			strings.TrimSpace(*effort),
+			strings.TrimSpace(*repo),
+			strings.TrimSpace(*commitSHA),
+			*recursive,
+			*skipDuplicates,
+			*dbPath,
+			stdout,
+			stderr,
+		)
 	}
 
 	parsed, err := importer.ParseFile(positional[0])
@@ -323,6 +345,7 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		Effort:      resolvedEffort,
 		Concurrency: 1,
 		Source:      "import",
+		SourcePath:  importer.CanonicalPath(positional[0]),
 		Repo:        resolvedRepo,
 		CommitSHA:   strings.TrimSpace(*commitSHA),
 		StartedAt:   parsed.StartedAt,
@@ -367,6 +390,104 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Ungraded · no applicable checks or review rubric")
 	}
 	if res.Status() != eval.Pass {
+		return 1
+	}
+	return 0
+}
+
+func runImportDir(dir, benchmark, modelOverride, effortOverride, repoOverride, commitOverride string, recursive, skipDuplicates bool, dbPath string, stdout, stderr io.Writer) int {
+	files, err := importer.CollectFilesInDir(dir, recursive)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: import %s: %v\n", dir, err)
+		return 2
+	}
+	if len(files) == 0 {
+		fmt.Fprintf(stdout, "no .jsonl transcripts found in %s\n", dir)
+		return 0
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: open store: %v\n", err)
+		return 2
+	}
+	defer st.Close()
+
+	importedPaths, err := st.ImportedSourcePaths(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "evalboard: load imported paths: %v\n", err)
+		return 2
+	}
+
+	var importedCount, skippedCount, failedCount int
+	for _, path := range files {
+		if skipDuplicates && importedPaths[path] {
+			skippedCount++
+			fmt.Fprintf(stdout, "skipped  %s (already imported)\n", filepath.Base(path))
+			continue
+		}
+		parsed, err := importer.ParseFile(path)
+		if err != nil {
+			failedCount++
+			fmt.Fprintf(stdout, "failed   %s (%v)\n", filepath.Base(path), err)
+			continue
+		}
+		resolvedRepo := repoOverride
+		if resolvedRepo == "" && parsed.CWD != "" {
+			resolvedRepo = filepath.Base(parsed.CWD)
+		}
+		suiteName := benchmark
+		if suiteName == "" {
+			if resolvedRepo != "" {
+				suiteName = resolvedRepo
+			} else {
+				suiteName = filepath.Base(filepath.Dir(path))
+			}
+		}
+		caseID := parsed.SessionID
+		if caseID == "" {
+			caseID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		}
+		resolvedModel := modelOverride
+		if resolvedModel == "" {
+			resolvedModel = parsed.Model
+		}
+		resolvedEffort := effortOverride
+		if resolvedEffort == "" {
+			resolvedEffort = parsed.Effort
+		}
+		runID, err := st.SaveRun(context.Background(), store.RunInput{
+			SuiteName:   suiteName,
+			SuitePath:   "imported",
+			Runner:      parsed.Source,
+			Model:       resolvedModel,
+			Effort:      resolvedEffort,
+			Concurrency: 1,
+			Source:      "import",
+			SourcePath:  path,
+			Repo:        resolvedRepo,
+			CommitSHA:   commitOverride,
+			StartedAt:   parsed.StartedAt,
+			Duration:    parsed.Output.Duration,
+			Results: []eval.CaseResult{{
+				CaseID:   caseID,
+				Output:   parsed.Output,
+				Findings: review.ExtractFindings(parsed.Output.Text),
+			}},
+		})
+		if err != nil {
+			failedCount++
+			fmt.Fprintf(stdout, "failed   %s (%v)\n", filepath.Base(path), err)
+			continue
+		}
+		importedPaths[path] = true
+		importedCount++
+		fmt.Fprintf(stdout, "imported #%d %s (%s · %s)\n", runID, filepath.Base(path), suiteName, nonEmptyStr(resolvedModel, parsed.Source))
+	}
+
+	fmt.Fprintf(stdout, "\nbatch import: %d imported · %d skipped · %d failed (%d total)\n",
+		importedCount, skippedCount, failedCount, len(files))
+	if failedCount > 0 {
 		return 1
 	}
 	return 0

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/OmChauhan9/evalboard/internal/runner"
+	"github.com/OmChauhan9/evalboard/internal/store"
 )
 
 func TestRunRuleFollowSuiteAndHistory(t *testing.T) {
@@ -203,6 +204,36 @@ func TestSeedAndImportCommands(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("import output missing %q:\n%s", want, stdout.String())
 		}
+	}
+
+	// Directory batch import with overrides and duplicate skipping (absolute + relative).
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(tx), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "s2.jsonl"), []byte(tx), 0o644)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"import", dir, "--benchmark", "batch-demo", "--model", "custom-m", "--effort", "high", "--commit", "abc123", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dir import exit %d (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "2 imported · 0 skipped · 0 failed") || !strings.Contains(stdout.String(), "custom-m") {
+		t.Errorf("dir import output = %q", stdout.String())
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	runs, err := st.ListRunsFiltered(t.Context(), store.RunFilter{Suite: "batch-demo", Limit: 5})
+	if err != nil || len(runs) != 2 || runs[0].Model != "custom-m" || runs[0].Effort != "high" || runs[0].CommitSHA != "abc123" {
+		t.Fatalf("saved batch runs = %+v, err=%v", runs, err)
+	}
+	t.Chdir(filepath.Dir(dir))
+	stdout.Reset()
+	if code := run([]string{"import", filepath.Base(dir), "--benchmark", "batch-demo", "--db", dbPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("repeat relative dir import exit %d", code)
+	}
+	if !strings.Contains(stdout.String(), "0 imported · 2 skipped · 0 failed") {
+		t.Errorf("repeat relative dir import output = %q", stdout.String())
 	}
 }
 

@@ -119,3 +119,28 @@ test("narrow screens keep the run and diff accessible", async ({ page }) => {
     390,
   );
 });
+
+test("import project previews sessions, skips duplicates and reports failures", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Import session" }).click();
+  await page.getByRole("tab", { name: "Import project" }).click();
+  await expect(page.getByRole("button", { name: /archive/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /example/ })).toBeVisible();
+  await page.getByRole("button", { name: /Select all/ }).click();
+  await expect(
+    page.getByText(/3 sessions \(2 new, 1 already imported\)/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /Import 2 new sessions/ }).click();
+  await expect(page.getByRole("status")).toContainText(
+    "1 imported · 1 skipped · 1 failed",
+  );
+  await expect(page.locator(".batch-results")).toContainText("broken.jsonl");
+  await page.getByRole("button", { name: "View run history" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Run history" }),
+  ).toBeVisible();
+  await page.getByLabel("Run source").selectOption("import");
+  await expect(page.locator("tbody tr")).toHaveCount(3);
+});

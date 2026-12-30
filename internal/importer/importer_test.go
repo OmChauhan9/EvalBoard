@@ -174,6 +174,102 @@ func TestGradeChecksSkipsTestsPassWithoutSandbox(t *testing.T) {
 	}
 }
 
+func TestDiscoverProjectsAndListSessions(t *testing.T) {
+	root := t.TempDir()
+	projA := filepath.Join(root, "claude", "-Users-dev-Alpha")
+	nestedA := filepath.Join(projA, "subagents")
+	projB := filepath.Join(root, "claude", "-Users-dev-Beta")
+	agyDir := filepath.Join(root, "agy", "conv-old", ".system_generated", "logs")
+	for _, d := range []string{nestedA, projB, agyDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sA1 := filepath.Join(projA, "old.jsonl")
+	sA2 := filepath.Join(projA, "new.jsonl")
+	sANested := filepath.Join(nestedA, "sub.jsonl")
+	sB := filepath.Join(projB, "only.jsonl")
+	sAgy := filepath.Join(agyDir, "transcript.jsonl")
+
+	write := func(p, body string, mod time.Time) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, mod, mod)
+	}
+	base := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	write(sA1, `{"type":"user","sessionId":"a1","cwd":"/Users/dev/Alpha","message":{"content":"old alpha"}}`, base)
+	write(sA2, `{"type":"user","sessionId":"a2","cwd":"/Users/dev/Alpha","message":{"content":"new alpha"}}`, base.Add(40*24*time.Hour))
+	write(sANested, `{"type":"user","sessionId":"sub","cwd":"/Users/dev/Alpha","message":{"content":"subagent"}}`, base.Add(41*24*time.Hour))
+	write(sB, `{"type":"user","sessionId":"b1","cwd":"/Users/dev/Beta","message":{"content":"beta"}}`, base.Add(10*24*time.Hour))
+	write(sAgy, `{"type":"USER_INPUT","content":"older agy session"}`, base.Add(5*24*time.Hour))
+
+	roots := []importer.DiscoveryRoot{
+		{Source: "claude", Dir: filepath.Join(root, "claude")},
+		{Source: "agy", Dir: filepath.Join(root, "agy"), FileName: "transcript.jsonl"},
+	}
+	imported := map[string]bool{importer.CanonicalPath(sA1): true}
+
+	projects, err := importer.DiscoverProjects(roots, false, imported)
+	if err != nil {
+		t.Fatalf("DiscoverProjects: %v", err)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("got %d projects, want 3: %+v", len(projects), projects)
+	}
+	if projects[0].Name != "Alpha" || projects[0].SessionCount != 2 || projects[0].NestedCount != 1 || projects[0].ImportedCount != 1 {
+		t.Errorf("projects[0] = %+v, want Alpha 2 sessions, 1 nested, 1 imported", projects[0])
+	}
+
+	// Listing Alpha + Beta without nested returns 3 sessions, marking sA1 as already imported.
+	sessions, err := importer.ListProjectSessions([]string{projA, projB}, roots, false, imported)
+	if err != nil {
+		t.Fatalf("ListProjectSessions: %v", err)
+	}
+	if len(sessions) != 3 {
+		t.Fatalf("got %d sessions, want 3", len(sessions))
+	}
+	var dupCount int
+	for _, s := range sessions {
+		if s.AlreadyImported {
+			dupCount++
+		}
+	}
+	if dupCount != 1 {
+		t.Errorf("AlreadyImported count = %d, want 1", dupCount)
+	}
+
+	// Including nested picks up sub.jsonl too.
+	withNested, err := importer.ListProjectSessions([]string{projA}, roots, true, imported)
+	if err != nil {
+		t.Fatalf("ListProjectSessions nested: %v", err)
+	}
+	if len(withNested) != 3 {
+		t.Errorf("with nested got %d, want 3", len(withNested))
+	}
+
+	// Directory outside roots must be rejected.
+	if _, err := importer.ListProjectSessions([]string{t.TempDir()}, roots, false, imported); err == nil {
+		t.Error("expected outside dir to be rejected")
+	}
+
+	// Symlinked directory import and relative-vs-absolute CanonicalPath.
+	linkDir := filepath.Join(t.TempDir(), "proj-link")
+	if err := os.Symlink(projA, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	collected, err := importer.CollectFilesInDir(linkDir, false)
+	if err != nil || len(collected) != 2 {
+		t.Fatalf("CollectFilesInDir(symlink) = %v, %v; want 2 files", collected, err)
+	}
+	t.Chdir(filepath.Dir(projA))
+	if got, want := importer.CanonicalPath(filepath.Join(filepath.Base(projA), "a1.jsonl")), importer.CanonicalPath(filepath.Join(projA, "a1.jsonl")); got != want {
+		t.Errorf("CanonicalPath relative=%q != absolute=%q", got, want)
+	}
+}
+
 func TestShallowTranscriptPath(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("transcript.jsonl", []byte(`{"type":"PLANNER_RESPONSE","content":"hi"}`), 0600); err != nil {
